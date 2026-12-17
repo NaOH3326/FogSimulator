@@ -87,6 +87,15 @@ int main(int argc, char** argv) {
     std::printf("scene state=%s start=%.3f,%.3f,%.3f calib=%zu seed=%llu\n",
                 sc.state_path.c_str(), sc.start_x, sc.start_y, sc.start_yaw,
                 sc.servo_calib.size(), (unsigned long long)sc.imu_seed);
+    std::printf("env=%.3f,%.3f,%.3f,%llu\n", sc.env_accel_noise_extra,
+                sc.env_gyro_noise_extra, sc.env_imu_dropout_prob,
+                (unsigned long long)sc.env_seed);
+    std::printf("env_scale=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                sc.env_scale_error[0], sc.env_scale_error[1], sc.env_scale_error[2],
+                sc.env_scale_error[3], sc.env_scale_error[4], sc.env_scale_error[5]);
+    std::printf("env_walk=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                sc.env_bias_walk[0], sc.env_bias_walk[1], sc.env_bias_walk[2],
+                sc.env_bias_walk[3], sc.env_bias_walk[4], sc.env_bias_walk[5]);
   }
   std::printf("frames/models/scene OK\n");
   return 0;

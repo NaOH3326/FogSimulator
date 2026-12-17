@@ -58,5 +58,6 @@ def test_osd_projection_center_and_draw_order():
                           valid=1, pose_x=0.0, pose_y=0.0, pose_yaw=0.0),
                 bytes([1, 2, 3, 255]) * (64 * 48))
     out = process_raw_frame(raw, world, vehicle)
-    assert out[24, 32].tolist() == [255, 0, 0]
-    assert out[10, 10].tolist() == [255, 255, 255]
+    # Real camera purity: legacy fog polygons / OSD never touch camera output.
+    assert out[24, 32].tolist() == [3, 2, 1]
+    assert out[10, 10].tolist() == [3, 2, 1]

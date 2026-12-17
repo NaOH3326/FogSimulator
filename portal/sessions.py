@@ -16,10 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import buffers
+from . import buffers, envconfigs
 from .validation import TOKEN_RE, ValidationError
 from .vehicles import validate_vehicle_file
 from .worlds import validate_vehicle_fits_world, validate_world_dir
+from worker.envconfig import ideal_envconfig
 from worker.state import StateBuffer, StateBufferError
 
 ACTIVE_STATUSES = ("starting", "running", "paused", "stopping")
@@ -69,6 +70,7 @@ class SessionManager:
         self.data_dir = Path(data_dir or os.environ.get("FOGSIM_DATA_DIR", "/data"))
         self.worlds_dir = self.data_dir / "worlds"
         self.vehicles_dir = self.data_dir / "vehicles"
+        self.envconfigs_dir = self.data_dir / "envconfigs"
         self.sessions_dir = self.data_dir / "sessions"
         self.db_path = self.data_dir / "fogsim.db"
         self.app_root = Path(app_root or Path(__file__).resolve().parents[1])
@@ -95,6 +97,7 @@ class SessionManager:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.worlds_dir.mkdir(parents=True, exist_ok=True)
         self.vehicles_dir.mkdir(parents=True, exist_ok=True)
+        self.envconfigs_dir.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript("""
@@ -103,6 +106,7 @@ class SessionManager:
               token TEXT NOT NULL,
               world TEXT,
               vehicle TEXT,
+              envconfig TEXT,
               status TEXT NOT NULL,
               pgid INTEGER,
               worker_pid INTEGER,
@@ -114,6 +118,9 @@ class SessionManager:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_active_token ON sessions(token)
               WHERE status NOT IN ('stopped','failed');
             """)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "envconfig" not in cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN envconfig TEXT")
 
     def seed_samples(self) -> None:
         """Startup: copy bundled sample worlds/vehicles that are missing.
@@ -139,8 +146,43 @@ class SessionManager:
                         dst = self.vehicles_dir / f.name
                         if not dst.exists():
                             shutil.copy2(f, dst)
+                        else:
+                            self._upgrade_bundled_vehicle(dst, f)
+            src = self.app_root / "envconfigs_sample"
+            if src.is_dir():
+                for f in src.glob("*.json"):
+                    if f.is_file():
+                        dst = self.envconfigs_dir / f.name
+                        if not dst.exists():
+                            shutil.copy2(f, dst)
         except Exception:
             pass
+
+    @staticmethod
+    def _upgrade_bundled_vehicle(dst: Path, src: Path) -> None:
+        """Upgrade the bundled demo_car sample across the v2.1 1280x720 bump.
+
+        Only rewrites a file that is byte-for-byte semantically the old bundled
+        sample (all fields identical to the new sample except the old 640x480
+        camera size), so user-modified vehicles are never overwritten.
+        """
+        try:
+            import copy
+            existing = json.loads(dst.read_text(encoding="utf-8"))
+            bundled = json.loads(src.read_text(encoding="utf-8"))
+            if not isinstance(existing, dict) or not isinstance(bundled, dict):
+                return
+            old = copy.deepcopy(bundled)
+            cam = old.get("sensors", {}).get("camera")
+            if not isinstance(cam, dict):
+                return
+            if (cam.get("width"), cam.get("height")) == (640, 480):
+                return
+            cam["width"], cam["height"] = 640, 480
+            if existing == old:
+                dst.write_text(json.dumps(bundled, indent=2), encoding="utf-8")
+        except Exception:
+            return
 
     def list_sessions(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -164,6 +206,13 @@ class SessionManager:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM sessions WHERE token=? AND status NOT IN ('stopped','failed')",
+                (token,)).fetchone()
+        return dict(row) if row else None
+
+    def get_latest_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM sessions WHERE token=? ORDER BY created_at DESC LIMIT 1",
                 (token,)).fetchone()
         return dict(row) if row else None
 
@@ -219,6 +268,16 @@ class SessionManager:
             raise ValidationError([f"vehicle '{name}' not found"])
         return p
 
+    def _resolve_envconfig(self, name: Optional[str]) -> tuple[Optional[str], Dict[str, Any]]:
+        if not name:
+            return None, ideal_envconfig()
+        if not isinstance(name, str) or "/" in name or "\\" in name or name in (".", ".."):
+            raise ValidationError(["invalid envconfig name"])
+        p = self.envconfigs_dir / f"{name}.json"
+        if not p.is_file():
+            raise ValidationError([f"envconfig '{name}' not found"])
+        return name, envconfigs.validate_envconfig_file(p)
+
     def _spawn_worker(self, sid: str, token: str, world_name: str, vehicle_name: str) -> int:
         sid_dir = self.session_dir(sid)
         log_path = sid_dir / "worker.log"
@@ -247,7 +306,8 @@ class SessionManager:
         self._active_procs[sid] = proc
         return int(proc.pid)
 
-    def create_session(self, token: str, world_name: str, vehicle_name: str
+    def create_session(self, token: str, world_name: str, vehicle_name: str,
+                       envconfig_name: Optional[str] = None
                        ) -> Tuple[Dict[str, Any], bool]:
         """Create a session or return an existing active one for the same token.
 
@@ -268,6 +328,7 @@ class SessionManager:
         world = validate_world_dir(world_dir)
         vehicle = validate_vehicle_file(vehicle_path)
         validate_vehicle_fits_world(world, vehicle)
+        env_label, env_snapshot = self._resolve_envconfig(envconfig_name)
 
         sid = self._new_sid()
         sid_dir = self.session_dir(sid)
@@ -276,18 +337,21 @@ class SessionManager:
             shutil.copy2(world_dir / "world.json", sid_dir / "world.json")
             shutil.copy2(world_dir / "track.png", sid_dir / "track.png")
             shutil.copy2(vehicle_path, sid_dir / "vehicle.json")
+            (sid_dir / "envconfig.json").write_text(
+                json.dumps(env_snapshot, indent=2), encoding="utf-8")
             (sid_dir / "session.json").write_text(json.dumps({
                 "sid": sid, "api_port": self.api_port, "token": token,
                 "world": world_name, "vehicle": vehicle_name,
+                "envconfig": env_label,
                 "state_path": self.state_path(sid),
             }, indent=2), encoding="utf-8")
             now = utc_now()
             try:
                 with self._connect() as conn:
                     conn.execute(
-                        "INSERT INTO sessions(id, token, world, vehicle, status, created_at) "
-                        "VALUES(?,?,?,?,?,?)",
-                        (sid, token, world_name, vehicle_name, "starting", now))
+                        "INSERT INTO sessions(id, token, world, vehicle, envconfig, status, created_at) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        (sid, token, world_name, vehicle_name, env_label, "starting", now))
             except sqlite3.IntegrityError:
                 shutil.rmtree(sid_dir, ignore_errors=True)
                 existing = self.get_active_by_token(token)
@@ -612,6 +676,69 @@ class SessionManager:
                 except OSError:
                     pass
         self._cleanup_stale_xvfb()
+
+    def delete_session(self, sid: str) -> bool:
+        """Delete one stopped/failed session record and its files.
+
+        Active sessions must be stopped first; the stored token becomes free for
+        reuse as soon as the DB row is gone.
+        """
+        if not isinstance(sid, str) or not sid or "/" in sid or "\\" in sid or sid in (".", ".."):
+            raise SessionNotFound("session not found")
+        row = self.get_by_sid(sid)
+        if row is None:
+            raise SessionNotFound("session not found")
+        if row["status"] in ACTIVE_STATUSES:
+            raise InvalidSessionState(f"session is {row['status']}; stop it before deleting")
+        proc = self._active_procs.pop(sid, None)
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    self._killpg(row.get("pgid"), signal.SIGKILL)
+            except Exception:
+                pass
+        self._cleanup_shm(sid)
+        if hasattr(self, "_stall_track"):
+            self._stall_track.pop(sid, None)
+        sid_dir = self.session_dir(sid)
+        try:
+            if sid_dir.resolve().parent != self.sessions_dir.resolve():
+                raise SessionError("refusing to delete outside sessions directory")
+        except FileNotFoundError:
+            pass
+        shutil.rmtree(sid_dir, ignore_errors=True)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE id=? AND status IN ('stopped','failed')", (sid,))
+            return cur.rowcount > 0
+
+    async def delete_by_token(self, token: str, stop_active: bool = False) -> bool:
+        row = self.get_active_by_token(token) or self.get_latest_by_token(token)
+        if row is None:
+            raise SessionNotFound("session not found")
+        if row["status"] in ACTIVE_STATUSES:
+            if not stop_active:
+                raise InvalidSessionState(
+                    f"session is {row['status']}; confirm stop & delete")
+            await self.stop_sid(row["id"])
+            row = self.get_by_sid(row["id"])
+            if row is None:
+                return True
+        return self.delete_session(row["id"])
+
+    def delete_finished(self) -> int:
+        removed = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM sessions WHERE status IN ('stopped','failed')"
+            ).fetchall()
+        for row in rows:
+            try:
+                if self.delete_session(row["id"]):
+                    removed += 1
+            except (SessionNotFound, InvalidSessionState):
+                continue
+        return removed
 
     def cleanup_retention(self, keep_count: int = 50, keep_days: float = 7.0) -> int:
         now = self._time()

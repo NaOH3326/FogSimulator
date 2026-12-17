@@ -19,21 +19,25 @@
 
 namespace fogsim {
 
-constexpr char kMagic[8] = {'F', 'O', 'G', 'S', 'B', 'U', 'F', '1'};
-constexpr uint32_t kVersion = 1;
-constexpr uint64_t kHeaderSize = 256;
-constexpr uint64_t kControlOff = 256;
+constexpr char kMagic[8] = {'F', 'O', 'G', 'S', 'B', 'U', 'F', '2'};
+constexpr uint32_t kVersion = 2;
+constexpr uint64_t kHeaderSize = 512;
+constexpr uint64_t kControlOff = 512;
 constexpr uint64_t kControlSize = 256;
-constexpr uint64_t kInputOff = 512;
+constexpr uint64_t kInputOff = 768;
 constexpr uint64_t kInputSize = 64;
-constexpr uint64_t kCamOff = 576;
+constexpr uint64_t kCamOff = 832;
 constexpr uint64_t kCamSize = 128;
-constexpr uint64_t kImuOff = 704;
+constexpr uint64_t kImuOff = 960;
 constexpr uint64_t kImuSize = 128;
+constexpr uint64_t kCamCfgOff = 1088;
+constexpr uint64_t kCamCfgSize = 128;
 constexpr uint64_t kSlotCtrlSize = 64;
 constexpr uint64_t kMetaSize = 64;
-constexpr uint64_t kFirstSlotOff = 832;
+constexpr uint64_t kFirstSlotOff = 1280;
 constexpr uint64_t kAlign = 256;
+constexpr uint64_t kFbCapacity = 2u * 1024u * 1024u;
+constexpr uint64_t kUserCapacity = 512u * 1024u;
 
 constexpr size_t H_MAGIC = 0;
 constexpr size_t H_VERSION = 8;
@@ -64,6 +68,17 @@ constexpr size_t H_FREE_META0 = 176;
 constexpr size_t H_FREE_META1 = 184;
 constexpr size_t H_FREE_PIX0 = 192;
 constexpr size_t H_FREE_PIX1 = 200;
+constexpr size_t H_CAMCFG_OFF = 208;
+constexpr size_t H_FB_SLOT_OFF = 216;
+constexpr size_t H_FB_META0 = 224;
+constexpr size_t H_FB_META1 = 232;
+constexpr size_t H_FB_PIX0 = 240;
+constexpr size_t H_FB_PIX1 = 248;
+constexpr size_t H_USER_SLOT_OFF = 256;
+constexpr size_t H_USER_META0 = 264;
+constexpr size_t H_USER_META1 = 272;
+constexpr size_t H_USER_PIX0 = 280;
+constexpr size_t H_USER_PIX1 = 288;
 
 constexpr size_t C_RESET_EPOCH = 0;
 constexpr size_t C_SIM_STEP_CTR = 8;
@@ -111,7 +126,22 @@ constexpr size_t E_POSE_X = 40;
 constexpr size_t E_POSE_Y = 44;
 constexpr size_t E_POSE_YAW = 48;
 constexpr size_t E_BYTES = 52;
+constexpr size_t E_MODE = 56;
+constexpr size_t E_QUALITY = 57;
 constexpr size_t E_RESERVED = 56;
+
+constexpr size_t Q_REQ_VER = 0;
+constexpr size_t Q_REQ_SEQ = 8;
+constexpr size_t Q_REQ_W = 16;
+constexpr size_t Q_REQ_H = 18;
+constexpr size_t Q_REQ_MODE = 20;
+constexpr size_t Q_REQ_QUALITY = 21;
+constexpr size_t Q_APP_VER = 24;
+constexpr size_t Q_APP_SEQ = 32;
+constexpr size_t Q_APP_W = 40;
+constexpr size_t Q_APP_H = 42;
+constexpr size_t Q_APP_MODE = 44;
+constexpr size_t Q_APP_QUALITY = 45;
 
 constexpr uint32_t kSimRunning = 0;
 constexpr uint32_t kSimPaused = 1;
@@ -121,9 +151,9 @@ constexpr uint32_t kFmtJpeg = 1;
 inline uint64_t align_up(uint64_t x, uint64_t a = kAlign) { return (x + a - 1) / a * a; }
 
 struct Layout {
-  uint32_t raw_w = 640, raw_h = 480;
-  uint32_t proc_w = 640, proc_h = 480;
-  uint32_t free_w = 640, free_h = 360;
+  uint32_t raw_w = 1280, raw_h = 720;
+  uint32_t proc_w = 1280, proc_h = 720;
+  uint32_t free_w = 1280, free_h = 720;
   uint64_t total_size = 0;
   uint64_t raw_slot_off = 0;
   uint64_t raw_meta_off[2] = {0, 0};
@@ -134,10 +164,16 @@ struct Layout {
   uint64_t free_slot_off = 0;
   uint64_t free_meta_off[2] = {0, 0};
   uint64_t free_pixels_off[2] = {0, 0};
+  uint64_t fb_slot_off = 0;
+  uint64_t fb_meta_off[2] = {0, 0};
+  uint64_t fb_pixels_off[2] = {0, 0};
+  uint64_t user_slot_off = 0;
+  uint64_t user_meta_off[2] = {0, 0};
+  uint64_t user_pixels_off[2] = {0, 0};
 };
 
 inline Layout compute_layout(uint32_t raw_w, uint32_t raw_h, uint32_t proc_w,
-                             uint32_t proc_h, uint32_t free_w = 640, uint32_t free_h = 360) {
+                             uint32_t proc_h, uint32_t free_w = 1280, uint32_t free_h = 720) {
   if (!raw_w || !raw_h || !proc_w || !proc_h || !free_w || !free_h)
     throw std::runtime_error("frame dimensions must be positive");
   Layout L;
@@ -162,6 +198,16 @@ inline Layout compute_layout(uint32_t raw_w, uint32_t raw_h, uint32_t proc_w,
     L.free_meta_off[i] = off; off += kMetaSize; off = align_up(off);
     L.free_pixels_off[i] = off; off += free_bytes;
   }
+  L.fb_slot_off = off; off += kSlotCtrlSize;
+  for (int i = 0; i < 2; ++i) {
+    L.fb_meta_off[i] = off; off += kMetaSize; off = align_up(off);
+    L.fb_pixels_off[i] = off; off += kFbCapacity;
+  }
+  L.user_slot_off = off; off += kSlotCtrlSize;
+  for (int i = 0; i < 2; ++i) {
+    L.user_meta_off[i] = off; off += kMetaSize; off = align_up(off);
+    L.user_pixels_off[i] = off; off += kUserCapacity;
+  }
   L.total_size = align_up(off);
   return L;
 }
@@ -179,7 +225,9 @@ struct FrameMeta {
   float pose_y;
   float pose_yaw;
   uint32_t bytes;
-  uint64_t reserved;
+  uint8_t mode;
+  uint8_t quality;
+  uint8_t reserved[6];
 };
 #pragma pack(pop)
 
@@ -195,6 +243,8 @@ static_assert(offsetof(FrameMeta, pose_x) == E_POSE_X, "meta offset");
 static_assert(offsetof(FrameMeta, pose_y) == E_POSE_Y, "meta offset");
 static_assert(offsetof(FrameMeta, pose_yaw) == E_POSE_YAW, "meta offset");
 static_assert(offsetof(FrameMeta, bytes) == E_BYTES, "meta offset");
+static_assert(offsetof(FrameMeta, mode) == E_MODE, "meta offset");
+static_assert(offsetof(FrameMeta, quality) == E_QUALITY, "meta offset");
 
 struct Frame {
   FrameMeta meta;
@@ -233,7 +283,20 @@ inline void store_rel(void* p, T v) {
 
 class StateBuffer {
  public:
-  enum SlotKind { kRaw = 0, kProcessed = 1, kFree = 2 };
+  enum SlotKind { kRaw = 0, kProcessed = 1, kFree = 2, kFb = 3, kUser = 4 };
+
+  struct CamConfig {
+    uint64_t req_seq = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint8_t mode = 0;
+    uint8_t quality = 80;
+    uint64_t applied_seq = 0;
+    uint16_t applied_width = 0;
+    uint16_t applied_height = 0;
+    uint8_t applied_mode = 0;
+    uint8_t applied_quality = 80;
+  };
 
   StateBuffer() = default;
   StateBuffer(const StateBuffer&) = delete;
@@ -246,10 +309,10 @@ class StateBuffer {
   ~StateBuffer() { close(); }
 
   static StateBuffer open(const std::string& path);
-  static StateBuffer create(const std::string& path, uint32_t raw_w = 640,
-                            uint32_t raw_h = 480, uint32_t proc_w = 0,
-                            uint32_t proc_h = 0, uint32_t free_w = 640,
-                            uint32_t free_h = 360);
+  static StateBuffer create(const std::string& path, uint32_t raw_w = 1280,
+                            uint32_t raw_h = 720, uint32_t proc_w = 0,
+                            uint32_t proc_h = 0, uint32_t free_w = 1280,
+                            uint32_t free_h = 720);
 
   const Layout& layout() const { return layout_; }
   bool valid() const { return base_ != nullptr; }
@@ -286,6 +349,11 @@ class StateBuffer {
   void write_input(float servo_deg, float left_mps, float right_mps) const;
   CamState read_cam(int max_retries = 200) const;
   void write_cam(const CamState& state) const;
+  CamConfig read_cam_config() const;
+  uint64_t write_cam_config_request(uint16_t width, uint16_t height,
+                                    uint8_t mode, uint8_t quality) const;
+  void write_cam_config_applied(uint64_t seq, uint16_t width, uint16_t height,
+                                uint8_t mode, uint8_t quality) const;
   ImuSample read_imu(int max_retries = 200) const;
   void write_imu(uint64_t epoch, uint32_t valid, const float accel[3],
                  const float gyro[3], uint64_t ts_ns) const;
@@ -315,6 +383,20 @@ class StateBuffer {
                        uint32_t valid, const uint8_t* pixels, size_t len) const {
     write_frame(kProcessed, epoch, seq, capture_ns, valid, 0, 0, 0, pixels, len);
   }
+  Frame read_fb(int r = 200) const { return read_frame(kFb, r); }
+  Frame read_user(int r = 200) const { return read_frame(kUser, r); }
+  void write_fb_jpeg(uint64_t epoch, uint64_t seq, uint64_t capture_ns,
+                     uint32_t valid, uint32_t width, uint32_t height,
+                     uint8_t mode, uint8_t quality, const uint8_t* pixels,
+                     size_t len) const;
+  void write_user_jpeg(uint64_t epoch, uint64_t seq, uint64_t capture_ns,
+                       uint32_t valid, uint32_t width, uint32_t height,
+                       uint8_t mode, uint8_t quality, const uint8_t* pixels,
+                       size_t len) const;
+  void write_jpeg_frame(SlotKind kind, uint64_t epoch, uint64_t seq,
+                        uint64_t capture_ns, uint32_t valid, uint32_t width,
+                        uint32_t height, uint8_t mode, uint8_t quality,
+                        const uint8_t* pixels, size_t len) const;
 
   void close();
 
@@ -326,12 +408,13 @@ class StateBuffer {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t bpp = 0;
+    bool jpeg = false;
     size_t capacity = 0;
   };
 
   void move_from(StateBuffer& o) noexcept {
     fd_ = o.fd_; base_ = o.base_; size_ = o.size_; layout_ = o.layout_;
-    slots_[0] = o.slots_[0]; slots_[1] = o.slots_[1]; slots_[2] = o.slots_[2];
+    for (int i = 0; i < 5; ++i) slots_[i] = o.slots_[i];
     o.fd_ = -1; o.base_ = nullptr; o.size_ = 0;
   }
   void init_slots();
@@ -340,6 +423,7 @@ class StateBuffer {
 
   uint8_t* ptr(size_t off) const { return static_cast<uint8_t*>(base_) + off; }
   uint8_t load_u8(size_t off) const { return load_acq<uint8_t>(ptr(off)); }
+  uint16_t load_u16(size_t off) const { return load_acq<uint16_t>(ptr(off)); }
   uint32_t load_u32(size_t off) const { return load_acq<uint32_t>(ptr(off)); }
   uint64_t load_u64(size_t off) const { return load_acq<uint64_t>(ptr(off)); }
   float load_f32(size_t off) const {
@@ -355,6 +439,7 @@ class StateBuffer {
     return d;
   }
   void store_u8(size_t off, uint8_t v) const { store_rel<uint8_t>(ptr(off), v); }
+  void store_u16(size_t off, uint16_t v) const { store_rel<uint16_t>(ptr(off), v); }
   void store_u32(size_t off, uint32_t v) const { store_rel<uint32_t>(ptr(off), v); }
   void store_u64(size_t off, uint64_t v) const { store_rel<uint64_t>(ptr(off), v); }
   void store_f32(size_t off, float f) const {
@@ -372,7 +457,7 @@ class StateBuffer {
   void* base_ = nullptr;
   size_t size_ = 0;
   Layout layout_{};
-  SlotDesc slots_[3]{};
+  SlotDesc slots_[5]{};
 
 };
 
@@ -393,6 +478,7 @@ inline void StateBuffer::init_slots() {
     raw.pix_off[i] = layout_.raw_pixels_off[i];
   }
   raw.width = layout_.raw_w; raw.height = layout_.raw_h; raw.bpp = 4;
+  raw.jpeg = false;
   raw.capacity = size_t(layout_.raw_w) * layout_.raw_h * 4;
   slots_[kRaw] = raw;
   SlotDesc proc = raw;
@@ -413,6 +499,24 @@ inline void StateBuffer::init_slots() {
   fr.width = layout_.free_w; fr.height = layout_.free_h; fr.bpp = 3;
   fr.capacity = size_t(layout_.free_w) * layout_.free_h * 3;
   slots_[kFree] = fr;
+  SlotDesc fb = fr;
+  fb.ctrl_off = layout_.fb_slot_off;
+  for (int i = 0; i < 2; ++i) {
+    fb.meta_off[i] = layout_.fb_meta_off[i];
+    fb.pix_off[i] = layout_.fb_pixels_off[i];
+  }
+  fb.width = layout_.raw_w; fb.height = layout_.raw_h; fb.bpp = 1;
+  fb.jpeg = true; fb.capacity = size_t(kFbCapacity);
+  slots_[kFb] = fb;
+  SlotDesc user = fb;
+  user.ctrl_off = layout_.user_slot_off;
+  for (int i = 0; i < 2; ++i) {
+    user.meta_off[i] = layout_.user_meta_off[i];
+    user.pix_off[i] = layout_.user_pixels_off[i];
+  }
+  user.width = layout_.raw_w; user.height = layout_.raw_h;
+  user.capacity = size_t(kUserCapacity);
+  slots_[kUser] = user;
 }
 
 inline void StateBuffer::write_header() {
@@ -432,6 +536,7 @@ inline void StateBuffer::write_header() {
   put_u64(h, H_INPUT_OFF, kInputOff);
   put_u64(h, H_CAM_OFF, kCamOff);
   put_u64(h, H_IMU_OFF, kImuOff);
+  put_u64(h, H_CAMCFG_OFF, kCamCfgOff);
   put_u64(h, H_RAW_SLOT_OFF, layout_.raw_slot_off);
   put_u64(h, H_RAW_META0, layout_.raw_meta_off[0]);
   put_u64(h, H_RAW_META1, layout_.raw_meta_off[1]);
@@ -447,6 +552,16 @@ inline void StateBuffer::write_header() {
   put_u64(h, H_FREE_META1, layout_.free_meta_off[1]);
   put_u64(h, H_FREE_PIX0, layout_.free_pixels_off[0]);
   put_u64(h, H_FREE_PIX1, layout_.free_pixels_off[1]);
+  put_u64(h, H_FB_SLOT_OFF, layout_.fb_slot_off);
+  put_u64(h, H_FB_META0, layout_.fb_meta_off[0]);
+  put_u64(h, H_FB_META1, layout_.fb_meta_off[1]);
+  put_u64(h, H_FB_PIX0, layout_.fb_pixels_off[0]);
+  put_u64(h, H_FB_PIX1, layout_.fb_pixels_off[1]);
+  put_u64(h, H_USER_SLOT_OFF, layout_.user_slot_off);
+  put_u64(h, H_USER_META0, layout_.user_meta_off[0]);
+  put_u64(h, H_USER_META1, layout_.user_meta_off[1]);
+  put_u64(h, H_USER_PIX0, layout_.user_pixels_off[0]);
+  put_u64(h, H_USER_PIX1, layout_.user_pixels_off[1]);
 }
 
 inline StateBuffer StateBuffer::open(const std::string& path) {
@@ -490,7 +605,7 @@ inline StateBuffer StateBuffer::open(const std::string& path) {
     }
   };
   chk(H_CONTROL_OFF, kControlOff); chk(H_INPUT_OFF, kInputOff);
-  chk(H_CAM_OFF, kCamOff); chk(H_IMU_OFF, kImuOff);
+  chk(H_CAM_OFF, kCamOff); chk(H_IMU_OFF, kImuOff); chk(H_CAMCFG_OFF, kCamCfgOff);
   chk(H_RAW_SLOT_OFF, L.raw_slot_off);
   chk(H_RAW_META0, L.raw_meta_off[0]); chk(H_RAW_META1, L.raw_meta_off[1]);
   chk(H_RAW_PIX0, L.raw_pixels_off[0]); chk(H_RAW_PIX1, L.raw_pixels_off[1]);
@@ -500,6 +615,12 @@ inline StateBuffer StateBuffer::open(const std::string& path) {
   chk(H_FREE_SLOT_OFF, L.free_slot_off);
   chk(H_FREE_META0, L.free_meta_off[0]); chk(H_FREE_META1, L.free_meta_off[1]);
   chk(H_FREE_PIX0, L.free_pixels_off[0]); chk(H_FREE_PIX1, L.free_pixels_off[1]);
+  chk(H_FB_SLOT_OFF, L.fb_slot_off);
+  chk(H_FB_META0, L.fb_meta_off[0]); chk(H_FB_META1, L.fb_meta_off[1]);
+  chk(H_FB_PIX0, L.fb_pixels_off[0]); chk(H_FB_PIX1, L.fb_pixels_off[1]);
+  chk(H_USER_SLOT_OFF, L.user_slot_off);
+  chk(H_USER_META0, L.user_meta_off[0]); chk(H_USER_META1, L.user_meta_off[1]);
+  chk(H_USER_PIX0, L.user_pixels_off[0]); chk(H_USER_PIX1, L.user_pixels_off[1]);
   void* base = mmap(nullptr, L.total_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (base == MAP_FAILED) {
     ::close(fd);
@@ -544,6 +665,20 @@ inline StateBuffer StateBuffer::create(const std::string& path, uint32_t raw_w,
   b.invalidate_frame(kRaw, 0);
   b.invalidate_frame(kProcessed, 0);
   b.invalidate_frame(kFree, 0);
+  b.invalidate_frame(kFb, 0);
+  b.invalidate_frame(kUser, 0);
+  uint16_t dn_w = static_cast<uint16_t>(raw_w - (raw_w & 1u));
+  uint16_t dn_h = static_cast<uint16_t>(raw_h - (raw_h & 1u));
+  if (dn_w == 0) dn_w = 2;
+  if (dn_h == 0) dn_h = 2;
+  if (raw_w > 640) {
+    dn_w = 640;
+    dn_h = static_cast<uint16_t>((uint32_t(raw_h) * 640u + raw_w / 2u) / raw_w);
+    dn_h = static_cast<uint16_t>(dn_h - (dn_h & 1u));
+    if (dn_h == 0) dn_h = 2;
+  }
+  b.write_cam_config_request(dn_w, dn_h, 0, 80);
+  b.write_cam_config_applied(0, dn_w, dn_h, 0, 80);
   float zero[3] = {0, 0, 0};
   b.write_imu(0, 0, zero, zero, 0);
   return b;
@@ -580,6 +715,62 @@ inline void StateBuffer::write_input(float servo_deg, float left_mps, float righ
   store_f32(kInputOff + I_LEFT, left_mps);
   store_f32(kInputOff + I_RIGHT, right_mps);
   store_u64(kInputOff + I_SEQ, s + 2);
+}
+
+inline uint64_t StateBuffer::write_cam_config_request(uint16_t width, uint16_t height,
+                                                      uint8_t mode, uint8_t quality) const {
+  uint64_t seq = load_u64(kCamCfgOff + Q_REQ_SEQ) + 1;
+  uint64_t v = load_u64(kCamCfgOff + Q_REQ_VER);
+  if (v & 1) v += 1;
+  store_u64(kCamCfgOff + Q_REQ_VER, v + 1);
+  store_u64(kCamCfgOff + Q_REQ_SEQ, seq);
+  store_u16(kCamCfgOff + Q_REQ_W, width);
+  store_u16(kCamCfgOff + Q_REQ_H, height);
+  store_u8(kCamCfgOff + Q_REQ_MODE, mode);
+  store_u8(kCamCfgOff + Q_REQ_QUALITY, quality);
+  store_u64(kCamCfgOff + Q_REQ_VER, v + 2);
+  return seq;
+}
+
+inline void StateBuffer::write_cam_config_applied(uint64_t seq, uint16_t width,
+                                                  uint16_t height, uint8_t mode,
+                                                  uint8_t quality) const {
+  uint64_t v = load_u64(kCamCfgOff + Q_APP_VER);
+  if (v & 1) v += 1;
+  store_u64(kCamCfgOff + Q_APP_VER, v + 1);
+  store_u64(kCamCfgOff + Q_APP_SEQ, seq);
+  store_u16(kCamCfgOff + Q_APP_W, width);
+  store_u16(kCamCfgOff + Q_APP_H, height);
+  store_u8(kCamCfgOff + Q_APP_MODE, mode);
+  store_u8(kCamCfgOff + Q_APP_QUALITY, quality);
+  store_u64(kCamCfgOff + Q_APP_VER, v + 2);
+}
+
+inline StateBuffer::CamConfig StateBuffer::read_cam_config() const {
+  CamConfig cfg;
+  for (int i = 0; i < 200; ++i) {
+    uint64_t v1 = load_u64(kCamCfgOff + Q_REQ_VER);
+    if (v1 & 1) continue;
+    cfg.req_seq = load_u64(kCamCfgOff + Q_REQ_SEQ);
+    cfg.width = load_u16(kCamCfgOff + Q_REQ_W);
+    cfg.height = load_u16(kCamCfgOff + Q_REQ_H);
+    cfg.mode = load_u8(kCamCfgOff + Q_REQ_MODE);
+    cfg.quality = load_u8(kCamCfgOff + Q_REQ_QUALITY);
+    uint64_t v2 = load_u64(kCamCfgOff + Q_REQ_VER);
+    if (v1 == v2 && !(v2 & 1)) break;
+  }
+  for (int i = 0; i < 200; ++i) {
+    uint64_t v1 = load_u64(kCamCfgOff + Q_APP_VER);
+    if (v1 & 1) continue;
+    cfg.applied_seq = load_u64(kCamCfgOff + Q_APP_SEQ);
+    cfg.applied_width = load_u16(kCamCfgOff + Q_APP_W);
+    cfg.applied_height = load_u16(kCamCfgOff + Q_APP_H);
+    cfg.applied_mode = load_u8(kCamCfgOff + Q_APP_MODE);
+    cfg.applied_quality = load_u8(kCamCfgOff + Q_APP_QUALITY);
+    uint64_t v2 = load_u64(kCamCfgOff + Q_APP_VER);
+    if (v1 == v2 && !(v2 & 1)) break;
+  }
+  return cfg;
 }
 
 inline CamState StateBuffer::read_cam(int max_retries) const {
@@ -684,16 +875,21 @@ inline void StateBuffer::write_frame(SlotKind kind, uint64_t epoch, uint64_t seq
                                      const uint8_t* pixels, size_t len) const {
   const SlotDesc& d = desc(kind);
   if (len > d.capacity) throw std::runtime_error("frame pixels exceed slot capacity");
-  if (valid && len != d.capacity)
-    throw std::runtime_error("valid frame must carry full payload");
   if (len && !pixels) throw std::runtime_error("null pixel pointer");
+  if (valid) {
+    if (d.jpeg) {
+      if (len == 0) throw std::runtime_error("valid JPEG frame must carry payload");
+    } else if (len != d.capacity) {
+      throw std::runtime_error("valid frame must carry full payload");
+    }
+  }
   FrameMeta m{};
   m.epoch = epoch;
   m.seq = seq;
   m.capture_ns = capture_ns;
   m.width = d.width;
   m.height = d.height;
-  m.format = kFmtRgb888;
+  m.format = d.jpeg ? kFmtJpeg : kFmtRgb888;
   m.valid = valid;
   m.pose_x = pose_x;
   m.pose_y = pose_y;
@@ -708,6 +904,60 @@ inline void StateBuffer::write_frame(SlotKind kind, uint64_t epoch, uint64_t seq
   if (len) std::memcpy(ptr(d.pix_off[idx]), pixels, len);
   store_u32(d.ctrl_off + S_ACTIVE, idx);
   store_u64(d.ctrl_off + S_VERSION, v + 2);
+}
+
+inline void StateBuffer::write_jpeg_frame(SlotKind kind, uint64_t epoch,
+                                          uint64_t seq, uint64_t capture_ns,
+                                          uint32_t valid, uint32_t width,
+                                          uint32_t height, uint8_t mode,
+                                          uint8_t quality, const uint8_t* pixels,
+                                          size_t len) const {
+  const SlotDesc& d = desc(kind);
+  if (!d.jpeg) throw std::runtime_error("not a JPEG slot");
+  if (width > d.width || height > d.height)
+    throw std::runtime_error("frame dimensions exceed JPEG slot maximum");
+  if (len > d.capacity) throw std::runtime_error("frame pixels exceed slot capacity");
+  if (len && !pixels) throw std::runtime_error("null pixel pointer");
+  if (valid && (len == 0 || width == 0 || height == 0))
+    throw std::runtime_error("valid JPEG frame must carry payload");
+  FrameMeta m{};
+  m.epoch = epoch;
+  m.seq = seq;
+  m.capture_ns = capture_ns;
+  m.width = width;
+  m.height = height;
+  m.format = kFmtJpeg;
+  m.valid = valid;
+  m.bytes = static_cast<uint32_t>(len);
+  m.mode = mode;
+  m.quality = quality;
+  uint64_t v = load_u64(d.ctrl_off + S_VERSION);
+  if (v & 1) v += 1;
+  store_u64(d.ctrl_off + S_VERSION, v + 1);
+  uint32_t active = load_u32(d.ctrl_off + S_ACTIVE) & 1u;
+  uint32_t idx = 1u - active;
+  std::memcpy(ptr(d.meta_off[idx]), &m, sizeof(FrameMeta));
+  if (len) std::memcpy(ptr(d.pix_off[idx]), pixels, len);
+  store_u32(d.ctrl_off + S_ACTIVE, idx);
+  store_u64(d.ctrl_off + S_VERSION, v + 2);
+}
+
+inline void StateBuffer::write_fb_jpeg(uint64_t epoch, uint64_t seq,
+                                       uint64_t capture_ns, uint32_t valid,
+                                       uint32_t width, uint32_t height,
+                                       uint8_t mode, uint8_t quality,
+                                       const uint8_t* pixels, size_t len) const {
+  write_jpeg_frame(kFb, epoch, seq, capture_ns, valid, width, height, mode,
+                   quality, pixels, len);
+}
+
+inline void StateBuffer::write_user_jpeg(uint64_t epoch, uint64_t seq,
+                                         uint64_t capture_ns, uint32_t valid,
+                                         uint32_t width, uint32_t height,
+                                         uint8_t mode, uint8_t quality,
+                                         const uint8_t* pixels, size_t len) const {
+  write_jpeg_frame(kUser, epoch, seq, capture_ns, valid, width, height, mode,
+                   quality, pixels, len);
 }
 
 inline void StateBuffer::invalidate_frame(SlotKind kind, uint64_t epoch, uint64_t seq) const {

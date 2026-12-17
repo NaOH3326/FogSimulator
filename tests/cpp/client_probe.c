@@ -38,9 +38,19 @@ int main(int argc, char** argv) {
     fogsim_close(&c);
     return 1;
   }
-  printf("fb seq=%u %ux%u bytes=%u px0=%u,%u,%u cap=%llu\n", meta.seq,
-         meta.width, meta.height, meta.bytes, buf[0], buf[1], buf[2],
+  printf("fb seq=%u %ux%u bytes=%u fmt=%u px0=%u,%u,%u cap=%llu\n", meta.seq,
+         meta.width, meta.height, meta.bytes, meta.format, buf[0], buf[1], buf[2],
          (unsigned long long)meta.capture_ns);
+  fogsim_cam_config cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  rc = fogsim_cam_init(&c, 64, 36, 0, 75, &cfg);
+  if (rc != 0) {
+    fprintf(stderr, "cam_init rc=%d\n", rc);
+    free(buf);
+    fogsim_close(&c);
+    return 1;
+  }
+  printf("cam=%u,%u,%u,%u\n", cfg.width, cfg.height, cfg.mode, cfg.quality);
   rc = fogsim_set_servo(&c, 1.5f);
   if (rc == 0) rc = fogsim_set_motorspeed(&c, 0.25f, -0.5f);
   if (rc != 0) {

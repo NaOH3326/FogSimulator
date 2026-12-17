@@ -32,8 +32,8 @@ struct SceneConfig {
   double wheel_width_m = 0.03;
   double steering_limit_rad = 0.5;
 
-  int camera_w = 640;
-  int camera_h = 480;
+  int camera_w = 1280;
+  int camera_h = 720;
   double camera_fov_deg = 60.0;
   int camera_sample_steps = 3;
   double camera_mount_x = 0.12;
@@ -41,14 +41,22 @@ struct SceneConfig {
   double camera_mount_z = 0.16;
   double camera_mount_pitch_deg = 0.0;
 
-  int freecam_w = 640;
-  int freecam_h = 360;
+  int freecam_w = 1280;
+  int freecam_h = 720;
   int freecam_sample_steps = 3;
 
   double accel_noise_sigma = 0.02;
   double gyro_noise_sigma = 0.005;
   std::array<double, 6> imu_bias{{0, 0, 0, 0, 0, 0}};
   uint64_t imu_seed = 12345;
+
+  // envconfig IMU disturbances (applied on top of vehicle baseline; ideal=0).
+  double env_accel_noise_extra = 0.0;
+  double env_gyro_noise_extra = 0.0;
+  double env_imu_dropout_prob = 0.0;
+  uint64_t env_seed = 0;
+  std::array<double, 6> env_scale_error{{1, 1, 1, 1, 1, 1}};
+  std::array<double, 6> env_bias_walk{{0, 0, 0, 0, 0, 0}};
 };
 
 inline std::string trim_line(const std::string& s) {
@@ -156,6 +164,28 @@ inline SceneConfig parse_scene(const std::string& path) {
       for (size_t i = 0; i < 6; ++i) cfg.imu_bias[i] = tok_d(t, 3 + i);
     } else if (key == "imu_seed") {
       cfg.imu_seed = tok_u64(t, 1);
+    } else if (key == "env_imu") {
+      size_t i = 1;
+      while (i < t.size()) {
+        const std::string& k = t[i];
+        if (k == "extra_accel" && i + 1 < t.size()) {
+          cfg.env_accel_noise_extra = tok_d(t, i + 1); i += 2;
+        } else if (k == "extra_gyro" && i + 1 < t.size()) {
+          cfg.env_gyro_noise_extra = tok_d(t, i + 1); i += 2;
+        } else if (k == "dropout" && i + 1 < t.size()) {
+          cfg.env_imu_dropout_prob = tok_d(t, i + 1); i += 2;
+        } else if (k == "seed" && i + 1 < t.size()) {
+          cfg.env_seed = tok_u64(t, i + 1); i += 2;
+        } else if (k == "scale" && i + 6 < t.size()) {
+          for (int j = 0; j < 6; ++j) cfg.env_scale_error[j] = tok_d(t, i + 1 + j);
+          i += 7;
+        } else if (k == "walk" && i + 6 < t.size()) {
+          for (int j = 0; j < 6; ++j) cfg.env_bias_walk[j] = tok_d(t, i + 1 + j);
+          i += 7;
+        } else {
+          break;
+        }
+      }
     }
     // fogpoly / obstacle / osd are consumed by worker postproc, ignored here.
   }

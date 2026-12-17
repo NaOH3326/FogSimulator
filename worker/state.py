@@ -16,21 +16,29 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-MAGIC = b"FOGSBUF1"
-VERSION = 1
-HEADER_SIZE = 256
-CONTROL_OFF = 256
+MAGIC = b"FOGSBUF2"
+VERSION = 2
+HEADER_SIZE = 512
+CONTROL_OFF = 512
 CONTROL_SIZE = 256
-INPUT_OFF = 512
+INPUT_OFF = 768
 INPUT_SIZE = 64
-CAM_OFF = 576
+CAM_OFF = 832
 CAM_SIZE = 128
-IMU_OFF = 704
+IMU_OFF = 960
 IMU_SIZE = 128
+CAMCFG_OFF = 1088
+CAMCFG_SIZE = 128
 SLOT_CTRL_SIZE = 64
 META_SIZE = 64
-FIRST_SLOT_OFF = 832
+FIRST_SLOT_OFF = 1280
 ALIGN = 256
+
+# JPEG slot capacities (double-buffered, bytes per frame).
+FB_CAPACITY = 2 * 1024 * 1024
+USER_CAPACITY = 512 * 1024
+CAM_MIN_DIM = 32
+CAM_ASPECT_TOL = 0.01
 
 # Header field offsets (all little-endian)
 H_MAGIC = 0
@@ -62,6 +70,17 @@ H_FREE_META0 = 176
 H_FREE_META1 = 184
 H_FREE_PIX0 = 192
 H_FREE_PIX1 = 200
+H_CAMCFG_OFF = 208
+H_FB_SLOT_OFF = 216
+H_FB_META0 = 224
+H_FB_META1 = 232
+H_FB_PIX0 = 240
+H_FB_PIX1 = 248
+H_USER_SLOT_OFF = 256
+H_USER_META0 = 264
+H_USER_META1 = 272
+H_USER_PIX0 = 280
+H_USER_PIX1 = 288
 
 # Control block field offsets (relative to CONTROL_OFF)
 C_RESET_EPOCH = 0
@@ -106,6 +125,21 @@ M_TS = 48
 S_ACTIVE = 0
 S_VERSION = 8
 
+# Camera output config block (relative to CAMCFG_OFF); independent seqlocks
+# for the gateway-owned request and postproc-owned applied snapshot.
+Q_REQ_VER = 0
+Q_REQ_SEQ = 8
+Q_REQ_W = 16
+Q_REQ_H = 18
+Q_REQ_MODE = 20
+Q_REQ_QUALITY = 21
+Q_APP_VER = 24
+Q_APP_SEQ = 32
+Q_APP_W = 40
+Q_APP_H = 42
+Q_APP_MODE = 44
+Q_APP_QUALITY = 45
+
 # Frame metadata offsets (relative to meta off)
 E_EPOCH = 0
 E_SEQ = 8
@@ -118,15 +152,56 @@ E_POSE_X = 40
 E_POSE_Y = 44
 E_POSE_YAW = 48
 E_BYTES = 52
+E_MODE = 56
+E_QUALITY = 57
 E_RESERVED = 56
 
 SIM_RUNNING = 0
 SIM_PAUSED = 1
 FMT_RGB888 = 0
 FMT_JPEG = 1
+MODE_COLOR = 0
+MODE_GRAY = 1
 
-DEFAULT_RAW_W, DEFAULT_RAW_H = 640, 480
-DEFAULT_FREE_W, DEFAULT_FREE_H = 640, 360
+DEFAULT_RAW_W, DEFAULT_RAW_H = 1280, 720
+DEFAULT_FREE_W, DEFAULT_FREE_H = 1280, 720
+
+
+def _even_dim(v: int) -> int:
+    v = int(v)
+    return max(2, v - (v % 2))
+
+
+def default_cam_config(raw_w: int, raw_h: int) -> Tuple[int, int, int, int]:
+    """Default GET_FB config: color, q80, width capped at 640 keeping aspect."""
+    raw_w, raw_h = int(raw_w), int(raw_h)
+    if raw_w <= 640:
+        return (_even_dim(raw_w), _even_dim(raw_h), MODE_COLOR, 80)
+    w = 640
+    h = _even_dim(int(round(raw_h * float(w) / float(raw_w))))
+    return (w, h, MODE_COLOR, 80)
+
+
+def validate_cam_config(raw_w: int, raw_h: int, width: int, height: int,
+                        mode: int, quality: int) -> Optional[str]:
+    """Return an error string when CAM_INIT parameters are not acceptable."""
+    if not isinstance(width, int) or not isinstance(height, int):
+        return "width and height must be integers"
+    if width < CAM_MIN_DIM or height < CAM_MIN_DIM:
+        return f"width and height must be >= {CAM_MIN_DIM}"
+    if width > int(raw_w) or height > int(raw_h):
+        return "requested size exceeds camera render resolution"
+    if width % 2 or height % 2:
+        return "width and height must be even"
+    if mode not in (MODE_COLOR, MODE_GRAY):
+        return "mode must be 0 (color) or 1 (grayscale)"
+    if not isinstance(quality, int) or not (1 <= quality <= 100):
+        return "quality must be in [1, 100]"
+    src_ratio = float(raw_w) / float(raw_h)
+    got_ratio = float(width) / float(height)
+    if abs(got_ratio - src_ratio) > CAM_ASPECT_TOL * src_ratio:
+        return "aspect ratio must match the camera source"
+    return None
 
 
 def _align(x: int, a: int = ALIGN) -> int:
@@ -151,6 +226,12 @@ class StateLayout:
     free_slot_off: int
     free_meta_off: Tuple[int, int]
     free_pixels_off: Tuple[int, int]
+    fb_slot_off: int
+    fb_meta_off: Tuple[int, int]
+    fb_pixels_off: Tuple[int, int]
+    user_slot_off: int
+    user_meta_off: Tuple[int, int]
+    user_pixels_off: Tuple[int, int]
 
     def as_header_items(self):
         return {
@@ -158,7 +239,7 @@ class StateLayout:
             H_PROC_W: self.proc_w, H_PROC_H: self.proc_h,
             H_FREE_W: self.free_w, H_FREE_H: self.free_h,
             H_CONTROL_OFF: CONTROL_OFF, H_INPUT_OFF: INPUT_OFF,
-            H_CAM_OFF: CAM_OFF, H_IMU_OFF: IMU_OFF,
+            H_CAM_OFF: CAM_OFF, H_IMU_OFF: IMU_OFF, H_CAMCFG_OFF: CAMCFG_OFF,
             H_RAW_SLOT_OFF: self.raw_slot_off,
             H_RAW_META0: self.raw_meta_off[0], H_RAW_META1: self.raw_meta_off[1],
             H_RAW_PIX0: self.raw_pixels_off[0], H_RAW_PIX1: self.raw_pixels_off[1],
@@ -168,6 +249,12 @@ class StateLayout:
             H_FREE_SLOT_OFF: self.free_slot_off,
             H_FREE_META0: self.free_meta_off[0], H_FREE_META1: self.free_meta_off[1],
             H_FREE_PIX0: self.free_pixels_off[0], H_FREE_PIX1: self.free_pixels_off[1],
+            H_FB_SLOT_OFF: self.fb_slot_off,
+            H_FB_META0: self.fb_meta_off[0], H_FB_META1: self.fb_meta_off[1],
+            H_FB_PIX0: self.fb_pixels_off[0], H_FB_PIX1: self.fb_pixels_off[1],
+            H_USER_SLOT_OFF: self.user_slot_off,
+            H_USER_META0: self.user_meta_off[0], H_USER_META1: self.user_meta_off[1],
+            H_USER_PIX0: self.user_pixels_off[0], H_USER_PIX1: self.user_pixels_off[1],
         }
 
 
@@ -211,6 +298,24 @@ def compute_layout(raw_w: int, raw_h: int, proc_w: Optional[int] = None,
         off = _align(off)
         free_pix.append(off)
         off += free_bytes
+    fb_slot_off = off
+    off += SLOT_CTRL_SIZE
+    fb_meta, fb_pix = [], []
+    for _ in range(2):
+        fb_meta.append(off)
+        off += META_SIZE
+        off = _align(off)
+        fb_pix.append(off)
+        off += FB_CAPACITY
+    user_slot_off = off
+    off += SLOT_CTRL_SIZE
+    user_meta, user_pix = [], []
+    for _ in range(2):
+        user_meta.append(off)
+        off += META_SIZE
+        off = _align(off)
+        user_pix.append(off)
+        off += USER_CAPACITY
     total = _align(off)
     return StateLayout(
         raw_w=raw_w, raw_h=raw_h, proc_w=proc_w, proc_h=proc_h,
@@ -218,6 +323,9 @@ def compute_layout(raw_w: int, raw_h: int, proc_w: Optional[int] = None,
         raw_slot_off=raw_slot_off, raw_meta_off=tuple(raw_meta), raw_pixels_off=tuple(raw_pix),
         proc_slot_off=proc_slot_off, proc_meta_off=tuple(proc_meta), proc_pixels_off=tuple(proc_pix),
         free_slot_off=free_slot_off, free_meta_off=tuple(free_meta), free_pixels_off=tuple(free_pix),
+        fb_slot_off=fb_slot_off, fb_meta_off=tuple(fb_meta), fb_pixels_off=tuple(fb_pix),
+        user_slot_off=user_slot_off, user_meta_off=tuple(user_meta),
+        user_pixels_off=tuple(user_pix),
     )
 
 
@@ -242,6 +350,22 @@ class FrameMeta:
     pose_y: float = 0.0
     pose_yaw: float = 0.0
     bytes: int = 0
+    mode: int = 0
+    quality: int = 0
+
+
+@dataclass
+class CamConfig:
+    req_seq: int = 0
+    width: int = 0
+    height: int = 0
+    mode: int = MODE_COLOR
+    quality: int = 80
+    applied_seq: int = 0
+    applied_width: int = 0
+    applied_height: int = 0
+    applied_mode: int = MODE_COLOR
+    applied_quality: int = 80
 
 
 @dataclass
@@ -283,10 +407,16 @@ class CamState:
 
 
 class _FrameSlot:
-    """Double-buffered frame slot guarded by an odd/even version seqlock."""
+    """Double-buffered frame slot guarded by an odd/even version seqlock.
+
+    ``kind == "rgb"`` slots carry fixed-size BGRA/RGB payloads; ``kind ==
+    "jpeg"`` slots carry variable-length JPEG bytes (fb/user) up to a fixed
+    byte capacity with per-frame dimensions bounded by the slot maxima.
+    """
 
     def __init__(self, buf: "StateBuffer", ctrl_off: int, meta_off: Tuple[int, int],
-                 pix_off: Tuple[int, int], width: int, height: int, bpp: int):
+                 pix_off: Tuple[int, int], width: int, height: int, bpp: int,
+                 kind: str = "rgb", capacity: Optional[int] = None):
         self.buf = buf
         self.ctrl_off = ctrl_off
         self.meta_off = meta_off
@@ -294,7 +424,8 @@ class _FrameSlot:
         self.width = width
         self.height = height
         self.bpp = bpp
-        self.capacity = width * height * bpp
+        self.kind = kind
+        self.capacity = int(capacity) if capacity is not None else width * height * bpp
 
     def _read_meta(self, off: int) -> FrameMeta:
         b = self.buf
@@ -305,6 +436,7 @@ class _FrameSlot:
             format=b._u32(off + E_FORMAT), valid=b._u32(off + E_VALID),
             pose_x=b._f32(off + E_POSE_X), pose_y=b._f32(off + E_POSE_Y),
             pose_yaw=b._f32(off + E_POSE_YAW), bytes=b._u32(off + E_BYTES),
+            mode=b._u8(off + E_MODE), quality=b._u8(off + E_QUALITY),
         )
 
     def _write_meta(self, off: int, m: FrameMeta) -> None:
@@ -320,6 +452,8 @@ class _FrameSlot:
         b._w_f32(off + E_POSE_Y, m.pose_y)
         b._w_f32(off + E_POSE_YAW, m.pose_yaw)
         b._w_u32(off + E_BYTES, m.bytes)
+        b._w_u8(off + E_MODE, m.mode)
+        b._w_u8(off + E_QUALITY, m.quality)
 
     def read(self, max_retries: int = 200) -> Frame:
         b = self.buf
@@ -345,17 +479,33 @@ class _FrameSlot:
 
     def write(self, meta: FrameMeta, pixels: bytes = b"") -> None:
         b = self.buf
-        if meta.width == 0:
-            meta.width = self.width
-        if meta.height == 0:
-            meta.height = self.height
-        if meta.width != self.width or meta.height != self.height:
-            raise StateBufferError("frame dimensions do not match slot layout")
-        if len(pixels) > self.capacity:
-            raise StateBufferError("frame pixels exceed slot capacity")
-        if meta.valid and len(pixels) != self.capacity:
-            raise StateBufferError("valid frame must carry full payload")
-        meta.bytes = len(pixels)
+        if self.kind == "jpeg":
+            if meta.width == 0:
+                meta.width = self.width
+            if meta.height == 0:
+                meta.height = self.height
+            if meta.width > self.width or meta.height > self.height:
+                raise StateBufferError("frame dimensions exceed JPEG slot maximum")
+            if len(pixels) > self.capacity:
+                raise StateBufferError("frame pixels exceed slot capacity")
+            if meta.valid:
+                if not pixels or meta.width <= 0 or meta.height <= 0:
+                    raise StateBufferError("valid JPEG frame must carry payload")
+                if meta.format != FMT_JPEG:
+                    raise StateBufferError("JPEG slot requires format=FMT_JPEG")
+            meta.bytes = len(pixels)
+        else:
+            if meta.width == 0:
+                meta.width = self.width
+            if meta.height == 0:
+                meta.height = self.height
+            if meta.width != self.width or meta.height != self.height:
+                raise StateBufferError("frame dimensions do not match slot layout")
+            if len(pixels) > self.capacity:
+                raise StateBufferError("frame pixels exceed slot capacity")
+            if meta.valid and len(pixels) != self.capacity:
+                raise StateBufferError("valid frame must carry full payload")
+            meta.bytes = len(pixels)
         v = b._u64(self.ctrl_off + S_VERSION)
         if v & 1:
             v += 1
@@ -380,10 +530,12 @@ class _FrameSlot:
 
 
 _U64_HEADER_FIELDS = {
-    H_TOTAL_SIZE, H_CONTROL_OFF, H_INPUT_OFF, H_CAM_OFF, H_IMU_OFF,
+    H_TOTAL_SIZE, H_CONTROL_OFF, H_INPUT_OFF, H_CAM_OFF, H_IMU_OFF, H_CAMCFG_OFF,
     H_RAW_SLOT_OFF, H_RAW_META0, H_RAW_META1, H_RAW_PIX0, H_RAW_PIX1,
     H_PROC_SLOT_OFF, H_PROC_META0, H_PROC_META1, H_PROC_PIX0, H_PROC_PIX1,
     H_FREE_SLOT_OFF, H_FREE_META0, H_FREE_META1, H_FREE_PIX0, H_FREE_PIX1,
+    H_FB_SLOT_OFF, H_FB_META0, H_FB_META1, H_FB_PIX0, H_FB_PIX1,
+    H_USER_SLOT_OFF, H_USER_META0, H_USER_META1, H_USER_PIX0, H_USER_PIX1,
 }
 
 
@@ -398,6 +550,12 @@ class StateBuffer:
                                     layout.proc_pixels_off, layout.proc_w, layout.proc_h, 3)
         self.free = _FrameSlot(self, layout.free_slot_off, layout.free_meta_off,
                                layout.free_pixels_off, layout.free_w, layout.free_h, 3)
+        self.fb = _FrameSlot(self, layout.fb_slot_off, layout.fb_meta_off,
+                             layout.fb_pixels_off, layout.raw_w, layout.raw_h, 1,
+                             kind="jpeg", capacity=FB_CAPACITY)
+        self.user = _FrameSlot(self, layout.user_slot_off, layout.user_meta_off,
+                               layout.user_pixels_off, layout.raw_w, layout.raw_h, 1,
+                               kind="jpeg", capacity=USER_CAPACITY)
 
     # -- raw byte helpers -------------------------------------------------
     def _u64(self, off: int) -> int:
@@ -405,6 +563,9 @@ class StateBuffer:
 
     def _u32(self, off: int) -> int:
         return struct.unpack_from("<I", self.mm, off)[0]
+
+    def _u16(self, off: int) -> int:
+        return struct.unpack_from("<H", self.mm, off)[0]
 
     def _f32(self, off: int) -> float:
         return struct.unpack_from("<f", self.mm, off)[0]
@@ -420,6 +581,9 @@ class StateBuffer:
 
     def _w_u32(self, off: int, v: int) -> None:
         struct.pack_into("<I", self.mm, off, int(v) & 0xFFFFFFFF)
+
+    def _w_u16(self, off: int, v: int) -> None:
+        struct.pack_into("<H", self.mm, off, int(v) & 0xFFFF)
 
     def _w_f32(self, off: int, v: float) -> None:
         struct.pack_into("<f", self.mm, off, float(v))
@@ -455,6 +619,11 @@ class StateBuffer:
         buf.raw.invalidate(0)
         buf.processed.invalidate(0)
         buf.free.invalidate(0)
+        buf.fb.invalidate(0)
+        buf.user.invalidate(0)
+        dn_w, dn_h, dn_mode, dn_q = default_cam_config(raw_w, raw_h)
+        buf.write_cam_config_request(dn_w, dn_h, dn_mode, dn_q)
+        buf.write_cam_config_applied(0, dn_w, dn_h, dn_mode, dn_q)
         buf.write_imu(0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
         return buf
 
@@ -647,6 +816,88 @@ class StateBuffer:
         self._w_f64(base + K_EL, state.elevation)
         self._w_u64(base + K_SEQ, s + 2)
         return s + 2
+
+    # -- cam_init request/applied config (two independent seqlocks) --------
+    def read_cam_config_request(self, max_retries: int = 200) -> CamConfig:
+        base = CAMCFG_OFF
+        for _ in range(max_retries):
+            v1 = self._u64(base + Q_REQ_VER)
+            if v1 & 1:
+                time.sleep(0)
+                continue
+            cfg = CamConfig(
+                req_seq=self._u64(base + Q_REQ_SEQ),
+                width=self._u16(base + Q_REQ_W),
+                height=self._u16(base + Q_REQ_H),
+                mode=self._u8(base + Q_REQ_MODE),
+                quality=self._u8(base + Q_REQ_QUALITY),
+            )
+            v2 = self._u64(base + Q_REQ_VER)
+            if v1 == v2 and not (v2 & 1):
+                return cfg
+            time.sleep(0)
+        raise StateBufferBusy("camera config kept changing while reading")
+
+    def write_cam_config_request(self, width: int, height: int, mode: int,
+                                 quality: int) -> int:
+        base = CAMCFG_OFF
+        old_seq = self._u64(base + Q_REQ_SEQ)
+        seq = old_seq + 1
+        v = self._u64(base + Q_REQ_VER)
+        if v & 1:
+            v += 1
+        self._w_u64(base + Q_REQ_VER, v + 1)
+        self._w_u64(base + Q_REQ_SEQ, seq)
+        self._w_u16(base + Q_REQ_W, width)
+        self._w_u16(base + Q_REQ_H, height)
+        self._w_u8(base + Q_REQ_MODE, mode)
+        self._w_u8(base + Q_REQ_QUALITY, quality)
+        self._w_u64(base + Q_REQ_VER, v + 2)
+        return seq
+
+    def read_cam_config_applied(self, max_retries: int = 200) -> Tuple[int, int, int, int, int]:
+        base = CAMCFG_OFF
+        for _ in range(max_retries):
+            v1 = self._u64(base + Q_APP_VER)
+            if v1 & 1:
+                time.sleep(0)
+                continue
+            vals = (
+                self._u64(base + Q_APP_SEQ),
+                self._u16(base + Q_APP_W),
+                self._u16(base + Q_APP_H),
+                self._u8(base + Q_APP_MODE),
+                self._u8(base + Q_APP_QUALITY),
+            )
+            v2 = self._u64(base + Q_APP_VER)
+            if v1 == v2 and not (v2 & 1):
+                return vals
+            time.sleep(0)
+        raise StateBufferBusy("applied camera config kept changing while reading")
+
+    def write_cam_config_applied(self, seq: int, width: int, height: int,
+                                 mode: int, quality: int) -> None:
+        base = CAMCFG_OFF
+        v = self._u64(base + Q_APP_VER)
+        if v & 1:
+            v += 1
+        self._w_u64(base + Q_APP_VER, v + 1)
+        self._w_u64(base + Q_APP_SEQ, seq)
+        self._w_u16(base + Q_APP_W, width)
+        self._w_u16(base + Q_APP_H, height)
+        self._w_u8(base + Q_APP_MODE, mode)
+        self._w_u8(base + Q_APP_QUALITY, quality)
+        self._w_u64(base + Q_APP_VER, v + 2)
+
+    def read_cam_config(self) -> CamConfig:
+        req = self.read_cam_config_request()
+        aseq, aw, ah, amode, aq = self.read_cam_config_applied()
+        req.applied_seq = aseq
+        req.applied_width = aw
+        req.applied_height = ah
+        req.applied_mode = amode
+        req.applied_quality = aq
+        return req
 
     # -- IMU snapshot (seqlock) -------------------------------------------
     def read_imu(self, max_retries: int = 200) -> ImuSample:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Standalone FogSim lap demo.
 
-Connects to the fixed-port TCP API, follows the track lane boundaries from the
-camera framebuffer and stops after detecting the start/finish zebra again
-(one full lap). Pure Python + fogsim_client, no external dependencies.
+Connects to the fixed-port TCP API (protocol v2), requests a 640x360 JPEG camera
+stream via cam_init, decodes it with OpenCV, follows the track lane boundaries
+and stops after detecting the start/finish zebra again (one full lap).
 
 Usage:
   python3 client/examples/lap_demo.py <host> <port> <token> [options]
@@ -21,6 +21,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fogsim_client import (  # noqa: E402
@@ -143,6 +146,10 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 0.55,
              max_servo: float = 40.0, timeout: float = 90.0,
              debug: bool = False) -> int:
     client = connect_with_retry(host, port, token)
+    try:
+        client.cam_init(640, 360, gray=False, quality=85)
+    except FogSimError:
+        pass
     t0 = time.monotonic()
     last_seq: Optional[int] = None
     armed = False
@@ -163,7 +170,7 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 0.55,
                       file=sys.stderr)
                 return 1
             try:
-                meta, pixels = client.get_framebuffer()
+                meta, jpeg = client.get_framebuffer()
             except FogSimError as exc:
                 if exc.code == ERR_NO_FRAME:
                     time.sleep(0.02)
@@ -173,7 +180,13 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 0.55,
                 time.sleep(0.005)
                 continue
             last_seq = meta.seq
-            obs = analyze_lane(pixels, meta.width, meta.height)
+            img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            if img.shape[1] != meta.width or img.shape[0] != meta.height:
+                img = cv2.resize(img, (meta.width, meta.height))
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            obs = analyze_lane(rgb.tobytes(), meta.width, meta.height)
             dt = max(0.01, now - last_t)
             last_t = now
 

@@ -25,6 +25,16 @@ static void print_layout(const Layout& L) {
   std::printf("free_meta1=%llu\n", (unsigned long long)L.free_meta_off[1]);
   std::printf("free_pix0=%llu\n", (unsigned long long)L.free_pixels_off[0]);
   std::printf("free_pix1=%llu\n", (unsigned long long)L.free_pixels_off[1]);
+  std::printf("fb_slot_off=%llu\n", (unsigned long long)L.fb_slot_off);
+  std::printf("fb_meta0=%llu\n", (unsigned long long)L.fb_meta_off[0]);
+  std::printf("fb_meta1=%llu\n", (unsigned long long)L.fb_meta_off[1]);
+  std::printf("fb_pix0=%llu\n", (unsigned long long)L.fb_pixels_off[0]);
+  std::printf("fb_pix1=%llu\n", (unsigned long long)L.fb_pixels_off[1]);
+  std::printf("user_slot_off=%llu\n", (unsigned long long)L.user_slot_off);
+  std::printf("user_meta0=%llu\n", (unsigned long long)L.user_meta_off[0]);
+  std::printf("user_meta1=%llu\n", (unsigned long long)L.user_meta_off[1]);
+  std::printf("user_pix0=%llu\n", (unsigned long long)L.user_pixels_off[0]);
+  std::printf("user_pix1=%llu\n", (unsigned long long)L.user_pixels_off[1]);
 }
 
 int main(int argc, char** argv) {

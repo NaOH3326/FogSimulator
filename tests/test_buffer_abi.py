@@ -49,6 +49,12 @@ def test_python_cpp_layout_parity(state_probe):
         "free_slot_off": layout.free_slot_off,
         "free_meta0": layout.free_meta_off[0], "free_meta1": layout.free_meta_off[1],
         "free_pix0": layout.free_pixels_off[0], "free_pix1": layout.free_pixels_off[1],
+        "fb_slot_off": layout.fb_slot_off,
+        "fb_meta0": layout.fb_meta_off[0], "fb_meta1": layout.fb_meta_off[1],
+        "fb_pix0": layout.fb_pixels_off[0], "fb_pix1": layout.fb_pixels_off[1],
+        "user_slot_off": layout.user_slot_off,
+        "user_meta0": layout.user_meta_off[0], "user_meta1": layout.user_meta_off[1],
+        "user_pix0": layout.user_pixels_off[0], "user_pix1": layout.user_pixels_off[1],
     }
     assert out == expected
 
@@ -134,6 +140,33 @@ def test_python_buffer_roundtrip_reset_and_validation(shm_root):
             b.processed.write(FrameMeta(valid=1), b"short")
         with pytest.raises(StateBufferError):
             b.raw.write(FrameMeta(width=17, height=12, valid=1), bytes(16 * 12 * 4))
+        # ABI v2 JPEG slots: variable-length payload, per-frame dims/mode.
+        from worker.state import FMT_JPEG, MODE_GRAY, CamConfig
+        jpg = b"\xff\xd8" + b"x" * 100 + b"\xff\xd9"
+        b.fb.write(FrameMeta(epoch=2, seq=9, capture_ns=77, width=12, height=8,
+                             format=FMT_JPEG, valid=1, mode=MODE_GRAY,
+                             quality=73), jpg)
+        fr = b.fb.read()
+        assert (fr.meta.width, fr.meta.height, fr.meta.mode, fr.meta.quality) == (12, 8, 1, 73)
+        assert fr.pixels == jpg and fr.meta.bytes == len(jpg)
+        with pytest.raises(StateBufferError):
+            b.fb.write(FrameMeta(width=17, height=8, format=FMT_JPEG, valid=1), jpg)
+        with pytest.raises(StateBufferError):
+            b.fb.write(FrameMeta(width=12, height=8, format=0, valid=1), jpg)
+        b.user.write(FrameMeta(epoch=2, seq=1, width=8, height=8, format=FMT_JPEG,
+                               valid=1, mode=0, quality=80), jpg)
+        assert b.user.read().pixels == jpg
+        b.user.invalidate(3)
+        assert b.user.read().meta.valid == 0 and b.user.read().meta.epoch == 3
+        seq1 = b.write_cam_config_request(64, 36, 1, 70)
+        assert seq1 == 2  # create initialized req_seq=1
+        cfg = b.read_cam_config_request()
+        assert (cfg.width, cfg.height, cfg.mode, cfg.quality) == (64, 36, 1, 70)
+        b.write_cam_config_applied(seq1, 64, 36, 1, 70)
+        full = b.read_cam_config()
+        assert full.req_seq == seq1 and full.applied_seq == seq1
+        assert (full.applied_width, full.applied_height, full.applied_mode,
+                full.applied_quality) == (64, 36, 1, 70)
         epoch = b.reset_epoch()
         b.write_input(5.0, 5.0, 5.0)
         new_epoch = b.request_reset()

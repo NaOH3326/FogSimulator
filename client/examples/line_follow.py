@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Minimal line-follower example for FogSim (Python mirror of line_follow.c)."""
+"""Minimal JPEG camera line-follower for FogSim (Python mirror of line_follow.c).
+
+Pulls real camera JPEG frames with GET_FB, decodes with OpenCV, and optionally
+pushes a binarized debug JPEG back with PUT_PROC for the Algo View.
+"""
 
 from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
+
+import cv2
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fogsim_client import (  # noqa: E402
@@ -32,11 +39,16 @@ def main() -> int:
         print("connect failed after retries", file=sys.stderr)
         return 1
 
+    try:
+        client.cam_init(320, 180, gray=False, quality=80)
+    except FogSimError:
+        pass
+
     last_seq = None
     try:
         while True:
             try:
-                meta, pixels = client.get_framebuffer()
+                meta, jpeg = client.get_framebuffer()
             except FogSimError as exc:
                 if exc.code == ERR_NO_FRAME:
                     time.sleep(0.02)
@@ -46,24 +58,32 @@ def main() -> int:
                 time.sleep(0.005)
                 continue
             last_seq = meta.seq
+            img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                continue
             w, h = meta.width, meta.height
-            sum_x = 0.0
-            count = 0
-            for y in range(h // 2, h, 4):
-                row = y * w * 3
-                for x in range(0, w, 4):
-                    off = row + x * 3
-                    gray = (pixels[off] + pixels[off + 1] + pixels[off + 2]) // 3
-                    if gray < 90:
-                        sum_x += x
-                        count += 1
+            if img.shape[1] != w or img.shape[0] != h:
+                img = cv2.resize(img, (w, h))
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            roi = gray[h // 2:, :]
+            mask = roi < 90
+            # Sample every 4th pixel in x (same logic as the C example).
+            xs = np.arange(0, w, 4)
+            sub = mask[:, xs]
+            count = int(sub.sum())
             servo = 0.0
             if count > 10:
-                cx = sum_x / count
+                cx = float(xs[sub.any(axis=0)].mean()) if sub.any() else w * 0.5
                 err = (cx - w * 0.5) / (w * 0.5)
                 servo = max(-30.0, min(30.0, -err * 30.0))
             client.set_servo(servo)
             client.set_motorspeed(0.5, 0.5)
+            # Optional debug return channel: binarized JPEG -> Algo View.
+            vis = np.where(mask, 255, 0).astype(np.uint8)
+            ok, enc = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            if ok:
+                client.send_processed(enc.tobytes(), width=w, height=roi.shape[0],
+                                      gray=True)
             time.sleep(0.03)
     except KeyboardInterrupt:
         pass

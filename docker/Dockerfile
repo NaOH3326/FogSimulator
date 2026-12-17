@@ -1,14 +1,23 @@
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
+# Mesa EGL/GBM + VirtualGL let Webots render on /dev/dri (AMD/Intel iGPU)
+# through Xvfb via `vglrun -d egl`; llvmpipe stays available as fallback.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb libgl1-mesa-dri libglx-mesa0 libglu1-mesa libxi6 libxmu6 libxrender1 libxrandr2 \
-    libglib2.0-0t64 libegl1 libdbus-1-3 libgssapi-krb5-2 libsndio7.0 \
+    libglib2.0-0t64 libegl1 libegl-mesa0 libgbm1 libdbus-1-3 libgssapi-krb5-2 libsndio7.0 \
     libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
     libxcb-render0 libxcb-shape0 libxcb-util1 libxcb-xkb1 libxcb-cursor0 \
-    fontconfig fonts-dejavu-core \
+    fontconfig fonts-dejavu-core mesa-utils util-linux \
     python3 python3-pip python3-venv build-essential ca-certificates wget bzip2 \
     && rm -rf /var/lib/apt/lists/*
+# Keep VirtualGL in its own cached layer (download + apt dependency resolution).
+RUN apt-get update \
+    && wget -q --timeout=120 --tries=3 https://github.com/VirtualGL/virtualgl/releases/download/3.1.2/virtualgl_3.1.2_amd64.deb -O /tmp/virtualgl.deb \
+    && apt-get install -y --no-install-recommends /tmp/virtualgl.deb \
+    && rm -f /tmp/virtualgl.deb \
+    && rm -rf /var/lib/apt/lists/*
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
+ENV HOME=/home/fogsim
 
 # Webots R2025a (fixed version; tarball may extract as webots or webots-*)
 RUN wget -q https://github.com/cyberbotics/webots/releases/download/R2025a/webots-R2025a-x86-64.tar.bz2 -O /tmp/webots.tar.bz2 \
@@ -22,8 +31,9 @@ RUN wget -q https://github.com/cyberbotics/webots/releases/download/R2025a/webot
 ENV WEBOTS_HOME=/usr/local/webots
 ENV PATH=$PATH:/usr/local/webots
 
-# Offline asset cache (directory contains .keep so COPY is never empty)
-COPY docker/webots-assets/ /root/.cache/Cyberbotics/Webots/assets/
+# Offline asset cache owned by the unprivileged runtime user (uid 1000).
+RUN mkdir -p /home/fogsim/.cache/Cyberbotics/Webots/assets
+COPY docker/webots-assets/ /home/fogsim/.cache/Cyberbotics/Webots/assets/
 
 # Locked Python dependencies
 WORKDIR /app
@@ -31,6 +41,9 @@ COPY requirements.txt /app/requirements.txt
 RUN pip3 install --break-system-packages -r /app/requirements.txt
 
 COPY . /app
-RUN bash /app/docker/build_controllers.sh
+RUN bash /app/docker/build_controllers.sh \
+    && cp /app/docker/entrypoint.sh /usr/local/bin/fogsim-entrypoint.sh \
+    && chmod +x /usr/local/bin/fogsim-entrypoint.sh
 
+ENTRYPOINT ["/usr/local/bin/fogsim-entrypoint.sh"]
 CMD ["uvicorn", "portal.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

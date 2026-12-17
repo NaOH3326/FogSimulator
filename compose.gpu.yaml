@@ -1,0 +1,11 @@
+# GPU overlay: expose the host DRM render nodes so Webots can render through
+# VirtualGL/EGL (AMD radeonsi, Intel iris, ...). Use with:
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+# If your render node is not world-readable, add the host render/video GIDs:
+#   group_add: ["<render-gid>", "<video-gid>"]
+services:
+  fogsim:
+    devices:
+      - "/dev/dri:/dev/dri"
+    environment:
+      FOGSIM_RENDERER: "${FOGSIM_RENDERER:-auto}"

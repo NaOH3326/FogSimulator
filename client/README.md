@@ -1,47 +1,47 @@
-# FogSim Client
+# FogSim Client（兼容入口）
 
-Single-header C99 client (`fogsim_client.h`, POSIX, no external deps) and a
-Python mirror (`fogsim_client.py`) for the fixed-port TCP API.
+正式的下位机 SDK 已迁移到 **`user/`**：
 
-## Protocol summary
+- `user/fogsim_api.h` — C99 单头文件、POSIX、零外部依赖（协议 v2）
+- `user/fogsim_api.py` — Python 标准库镜像
+- `user/README.md` — 完整协议、`cam_init`、可选 `PUT_PROC` 回传与示例
+- `user/stb_image.h` — C 示例 JPEG 解码
 
-- TCP port `31000`, little-endian frames: `[u8 type][u8 rsv×3][u32 payload_len][payload]`.
-- Connect, then send `HELLO(proto_ver=1, token)` and wait for empty `HELLO_OK`.
-  Errors come back as `ERROR` frames with ASCII text (`BAD_TOKEN`, `NOT_READY`,
-  `BUSY`, `NO_FRAME`, `BAD_LEN`, `BAD_VERSION`, `UNKNOWN_TYPE`).
-- `SET_SERVO` (f32 deg) and `SET_MOTORSPEED` (f32 left, f32 right) have no ack.
-- `GET_FB` returns a 24-byte packed header + RGB888 pixels (seq, width, height,
-  format, capture_ns, bytes). `GET_IMU` returns 32 bytes (6 float + ts_ns).
-- One connection per token at a time; reconnect works while the session runs.
+本目录的 `fogsim_client.h` / `fogsim_client.py` 现在是兼容 shim，会转发到
+`user/fogsim_api`，旧工程无需立即改 import，但会使用协议 v2（旧 v1 服务器
+不再兼容）。
 
-## Build the C example
+## 协议 v2 要点
+
+- TCP `31000`，帧 `[u8 type][u8 rsv×3][u32 len][payload]`；`HELLO` 必须
+  `proto_ver=2`（v1 返回 `BAD_VERSION`）。
+- `GET_FB` 返回 **24 字节 packed 头 + JPEG**（`format=1`、`mode`、`quality`）；
+  这是真实相机画面，不含 OSD/白雾块/调试叠层。
+- `CAM_INIT(width, height, gray, quality)` 配置输出分辨率/灰度/JPEG 质量
+  （保持宽高比，详见 `user/README.md`）。
+- `PUT_PROC` 为可选回传：下位机处理后的 JPEG（二值化/搜线可视化等）推回后
+  在 Web “下位机回传 / Algo View” 显示；超时或断连显示 NO SIGNAL。
+- `SET_SERVO` / `SET_MOTORSPEED` 无 ack；错误仍通过 `ERROR` 帧异步返回。
+
+## 示例
+
+C 示例（解码 JPEG 需要 `-lm`）：
 
 ```bash
-cd client/examples
-gcc -O2 -std=c99 -Wall -Wextra -o line_follow line_follow.c
+gcc -O2 -std=c99 -Wall -Wextra client/examples/line_follow.c -o line_follow -lm
 ./line_follow <host> 31000 <token>
 ```
 
-Python example:
+Python 示例（JPEG 解码使用 `opencv-python`/`numpy`）：
 
 ```bash
 python3 client/examples/line_follow.py <host> 31000 <token>
-```
-
-The token and API endpoint are shown on the web session page and in
-`/s/<token>/session.json`. Both examples pace at ~30 Hz and compare `seq` to
-avoid reprocessing duplicate frames because RGB888 640x480 is ~0.92 MB/frame.
-
-## One-lap demo (`examples/lap_demo.py`)
-
-A standalone line-following demo for the simplified `national2025` world. It
-follows the road band in the camera image, slows in corners, detects the
-start/finish zebra after leaving the grid and stops after one lap:
-
-```bash
 python3 client/examples/lap_demo.py <host> 31000 <token>
 # options: --speed 0.55 --max-servo 40 --timeout 90 --debug
 ```
 
-Verified on `national2025` + `demo_car` (~35 s for one lap at default speed).
-See the repository root `README.md` for the full Chinese usage guide.
+`line_follow.py` 会调用 `cam_init(320, 180)` 并把二值化结果通过 `PUT_PROC`
+推送用于 Algo View 调试；`lap_demo.py` 调用 `cam_init(640, 360)` 并在
+`national2025` 上跑完一圈。
+
+完整中文说明见仓库根目录 `README.md` 与 `user/README.md`。

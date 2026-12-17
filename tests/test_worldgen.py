@@ -18,11 +18,12 @@ def test_scene_text_has_required_lines(sample_world, sample_vehicle):
         "servo_calib 3 -45 -0.5 | 0 0 | 45 0.5",
         "servo tau 0.08 max_rate 300 deadband 1 latency 0",
         "motor tau 0.15 max_accel 2 max_speed 3 wheel_radius 0.05 wheel_width 0.03 steering_limit 0.5",
-        "camera 640 480 60 3",
+        "camera 1280 720 60 3",
         "camera_mount 0.12 0 0.16 0",
-        "freecam 640 360 3",
+        "freecam 1280 720 3",
         "imu_noise 0.02 0.005 0 0 0 0 0 0",
         "imu_seed 12345",
+        "env_imu extra_accel 0 extra_gyro 0 dropout 0 seed 0 scale 1 1 1 1 1 1 walk 0 0 0 0 0 0",
         "fogpoly 4 3 1 5 1 5 3 3 3",
         "obstacle barrel 2.35 1.55 0.3 0.5",
         "obstacle box 4.1 2.6 0.4 0.4 0.5 0",
@@ -58,7 +59,11 @@ def test_world_wbt_structure(sample_world, sample_vehicle, tmp_path):
     for needle in checks:
         assert needle in wbt, needle
     assert "translation 0 0.08 0" in wbt  # body center gc 0.03 + h/2 0.05
+    assert "width 1280\n      height 720" in wbt
+    assert "width 1280\n      height 720\n      fieldOfView" in wbt  # fre ecam
+    assert "Fog {" not in wbt  # ideal envconfig has no fog node
     assert "physics Physics { density -1 mass 0.05 }" in wbt  # wheel mass field
+    assert "Box { size 82.5 0.011 0.0318 }" not in wbt
     assert "Box { size 0.0825 0.011 0.0318 }" in wbt  # visible wheel spoke marker
     assert 'GPS { name "gps" }' in wbt  # gpsCoordinateSystem is on WorldInfo
     assert 'GPS { name "gps" gpsCoordinateSystem' not in wbt

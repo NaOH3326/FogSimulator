@@ -61,8 +61,17 @@ class BufferPool:
 
 
 def apply_reset(buf: StateBuffer) -> int:
-    """Portal-only reset: clear input slot + bump reset_epoch."""
-    return buf.request_reset()
+    """Portal-only reset: clear input slot, bump epoch, clear user debug slot."""
+    epoch = buf.request_reset()
+    try:
+        buf.fb.invalidate(epoch, 0)
+    except Exception:
+        pass
+    try:
+        buf.user.invalidate(epoch, 0)
+    except Exception:
+        pass
+    return epoch
 
 
 def apply_pause(buf: StateBuffer, paused: bool) -> None:

@@ -50,12 +50,21 @@ def test_input_camera_and_reset_semantics(shm_root):
         buffers.apply_pause(buf, True)
         assert buf.desired_paused() == 1
         buf.set_sim_state(SIM_PAUSED)
+        from worker.state import FMT_JPEG, FMT_RGB888, MODE_COLOR
+        buf.fb.write(FrameMeta(epoch=0, seq=1, width=8, height=6,
+                               format=FMT_JPEG, valid=1, mode=0, quality=80),
+                     b"\xff\xd8abc\xff\xd9")
+        buf.user.write(FrameMeta(epoch=0, seq=1, width=8, height=6,
+                                 format=FMT_JPEG, valid=1, mode=0, quality=80),
+                       b"\xff\xd8xyz\xff\xd9")
         epoch = buf.reset_epoch()
         buffers.apply_reset(buf)
         assert buf.reset_epoch() == epoch + 1
         inp = buf.read_input()
         assert inp.servo_deg == 0.0 and inp.left_mps == 0.0 and inp.right_mps == 0.0
         assert buf.desired_paused() == 1 and buf.sim_state() == SIM_PAUSED
+        # Reset clears FB and lower-controller debug slots immediately.
+        assert buf.fb.read().meta.valid == 0 and buf.user.read().meta.valid == 0
         buffers.apply_pause(buf, False)
         assert buf.desired_paused() == 0
         assert buf.sim_state() == SIM_PAUSED

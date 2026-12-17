@@ -10,9 +10,10 @@ import math
 import shutil
 import textwrap
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from . import frames
+from .envconfig import ideal_envconfig, resolve_envconfig
 
 DEFAULT_VEHICLE_GEOM = {
     "wheelbase_m": 0.40, "track_width_m": 0.26, "wheel_radius_m": 0.05,
@@ -25,12 +26,12 @@ DEFAULT_PHYSICS = {
 DEFAULT_SERVO = {"tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0, "latency_s": 0.0}
 DEFAULT_MOTOR = {"tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0}
 DEFAULT_CAMERA = {
-    "width": 640, "height": 480, "fov_deg": 60.0, "fps": 30,
+    "width": 1280, "height": 720, "fov_deg": 60.0, "fps": 30,
     "mount": {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16, "pitch_deg": 0.0},
 }
 DEFAULT_IMU = {"accel_noise_sigma": 0.02, "gyro_noise_sigma": 0.005, "bias": [0] * 6}
 DEFAULT_OSD = {"enabled": False, "range_m": 1.5, "scan_angles": 60, "color_rgb": [255, 0, 0]}
-FREECAM_W, FREECAM_H, FREECAM_SAMPLE_STEPS = 640, 360, 3
+FREECAM_W, FREECAM_H, FREECAM_SAMPLE_STEPS = 1280, 720, 3
 IMU_SEED = 12345
 BASIC_TIME_STEP_MS = 10
 
@@ -65,7 +66,9 @@ def _calibration_points(vehicle: Dict[str, Any]) -> List[tuple]:
 
 
 def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
-                     state_path: str, imu_seed: int = IMU_SEED) -> str:
+                     state_path: str, imu_seed: int = IMU_SEED,
+                     envconfig: Optional[Dict[str, Any]] = None) -> str:
+    env = resolve_envconfig(envconfig)
     track = world.get("track", {})
     start = track.get("start", {"x": 0.5, "y": 2.0, "yaw_rad": 0.0})
     v = vehicle.get("vehicle", {})
@@ -99,6 +102,13 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
             [_num(imu["accel_noise_sigma"]), _num(imu["gyro_noise_sigma"])] +
             [_num(b) for b in imu.get("bias", [0] * 6)]),
         f"imu_seed {imu_seed}",
+        "env_imu extra_accel " + _num(env["imu"]["extra_accel_noise"]) +
+        " extra_gyro " + _num(env["imu"]["extra_gyro_noise"]) +
+        " dropout " + _num(env["imu"]["dropout_prob"]) +
+        f" seed {int(env.get('seed', 0) or 0)}" +
+        " scale " + " ".join(_num(x) for x in env["imu"]["scale_error"]) +
+        " walk " + " ".join(_num(x) for x in
+                           (env["imu"]["bias_walk_accel"] + env["imu"]["bias_walk_gyro"])),
     ]
     for poly in track.get("fog_polygons", []):
         flat = " ".join(f"{_num(pt[0])} {_num(pt[1])}" for pt in poly)
@@ -242,7 +252,23 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
 
 
 def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
-                    track_image_path: str, sid_dir: str, state_path: str) -> str:
+                    track_image_path: str, sid_dir: str, state_path: str,
+                    envconfig: Optional[Dict[str, Any]] = None) -> str:
+    env = resolve_envconfig(envconfig)
+    light = env["lighting"]
+    fog = env["fog"]
+    sky = " ".join(_num(float(x)) for x in light["sky_color"])
+    dir_col = " ".join(_num(float(x)) for x in light["directional_color"])
+    fog_block = ""
+    if fog.get("enabled"):
+        fc = " ".join(_num(float(c) / 255.0) for c in fog["color_rgb"])
+        fog_block = (
+            "Fog {\n"
+            f"  color {fc}\n"
+            f"  fogType \"{fog['fog_type']}\"\n"
+            f"  visibilityRange {_num(fog['visibility_m'])}\n"
+            "}\n"
+        )
     track = world.get("track", {})
     W = float(track.get("width_m", 6.0))
     H = float(track.get("height_m", 4.0))
@@ -307,12 +333,14 @@ Viewpoint {{
   position {_num(W * 0.7)} {_num(max(W, H) * 0.8)} {_num(H * 0.8)}
 }}
 Background {{
-  skyColor [ 0.55 0.65 0.78 ]
+  skyColor [ {sky} ]
 }}
 DirectionalLight {{
   direction -0.5 -1 -0.5
-  intensity 1.0
+  intensity {_num(float(light['directional_intensity']))}
+  color {dir_col}
 }}
+{fog_block}
 Solid {{
   translation {_num(W / 2)} 0 {_num(-H / 2)}
   rotation 1 0 0 -1.5708
@@ -371,16 +399,31 @@ def copy_controllers(sid_dir: str, app_root: str | None = None) -> None:
             dst.chmod(0o755)
 
 
+def load_session_envconfig(sid_dir: str) -> Dict[str, Any]:
+    path = Path(sid_dir) / "envconfig.json"
+    if not path.is_file():
+        return ideal_envconfig()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return resolve_envconfig(data)
+    except Exception:
+        return ideal_envconfig()
+
+
 def generate_worldgen(sid_dir: str, state_path: str, world: Dict[str, Any],
                       vehicle: Dict[str, Any], track_image_path: str | None = None,
-                      app_root: str | None = None, imu_seed: int = IMU_SEED) -> Dict[str, str]:
+                      app_root: str | None = None, imu_seed: int = IMU_SEED,
+                      envconfig: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     sid = Path(sid_dir)
     worlds_dir = sid / "worlds"
     worlds_dir.mkdir(parents=True, exist_ok=True)
     if track_image_path is None:
         track_image_path = str(sid / "track.png")
-    wbt = build_world_wbt(world, vehicle, track_image_path, str(sid.resolve()), state_path)
-    scene = build_scene_text(world, vehicle, state_path, imu_seed=imu_seed)
+    env = resolve_envconfig(envconfig)
+    wbt = build_world_wbt(world, vehicle, track_image_path, str(sid.resolve()), state_path,
+                          envconfig=env)
+    scene = build_scene_text(world, vehicle, state_path, imu_seed=imu_seed,
+                             envconfig=env)
     wbt_path = worlds_dir / "world.wbt"
     scene_path = sid / "scene.txt"
     wbt_path.write_text(wbt, encoding="utf-8")

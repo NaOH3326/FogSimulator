@@ -1,8 +1,14 @@
 # FogSim v2 详细工作文档
 
-> 文档版本：v1.3（2026-12-17）· 状态：设计定稿，待实现（先实现后迭代）
+> 文档版本：v1.4（2026-12-18）· 状态：v2.1 增补已实现
 > 用途：换到主力机开发的自包含工作文档。实现时以本文档为权威；与旧仓库 FogRescueSimulator 无任何依赖关系。
 > 工作名：`fogsim`（可改）
+> v1.4 相对 v1.3 的变更摘要（冲突处以 **§18** 为准）：
+> - **协议 v2**：HELLO proto_ver=2；GET_FB 仅返回真实相机 JPEG（不再传 RGB888，`format=1,mode,quality`）；新增 `CAM_INIT/CAM_INIT_OK`、可选 `PUT_PROC` 回传 + NO SIGNAL；`user/` 独立 SDK（C99/Python）。
+> - **真实相机原则**：`fog_polygons` 整帧涂白与 OSD 不再进入相机/API/Web Camera View；环境雾/光照改为 envconfig 生成 Webots `Fog`/`Background`/`DirectionalLight` 物理渲染。
+> - **state.bin ABI v2 (`FOGSBUF2`)**：raw/camera-fullres/free/fb(JPEG)/user(JPEG)；`cam_init` 请求/应用配置块；默认渲染 1280×720。
+> - **envconfig**：环境/传感器扰动独立 JSON（fog/lighting/camera/imu），默认 ideal，Web 管理/会话选择/快照；car_bridge IMU 扰动。
+> - **平台运维**：会话删除（终态 Delete / 活跃 Stop & Delete / Clear finished）；容器 entrypoint 按 UID/GID 修复 `./data` 并降权；MJPEG q88 + 缓存；VirtualGL/EGL 硬件渲染 + 自动回退。
 > v1.3 相对 v1.2 的变更摘要：
 > - 明确三套帧（契约 FLU / Webots local / `coordinateSystem="EUN"` 传感器）及逐设备转换（`frames` 模块 + P0 数值单测）；修正驱动关节轴为横向 Z；IMU 改为「先转契约系再加 bias/噪声」，加 `imu_seed`。
 > - 状态缓冲移入 tmpfs：`/dev/shm/fogsim/<sid>/state.bin`；compose `shm_size: 2g`（约 250 会话预算）；不再写宿主磁盘。
@@ -1057,3 +1063,104 @@ fogsim/
 已定（v1.3）：主机被动 + mmap 状态缓冲区（`/dev/shm/fogsim/<sid>/state.bin` tmpfs）；固定 31000 网关 + HELLO(token)；用户提供 token（活跃唯一/可重入）；MJPEG 拉流；无实例上限、无槽位；生命周期管理（状态机/45s 超时/pgid/reconcile/level+epoch 命令）；采样按仿真步对齐；`vehicle.json` 含粗刚体物理/可见实体模型/相机安装/OSD（物理精度非目标，用户侧轮速闭环）；vehicle 上传；world 凸雾区；`coordinateSystem "EUN"` + `GPS.local` 双帧经 frames 模块校准；地面碰撞体；Webots 布局 `worlds/`+`controllers/`。
 
 历史（v1.2，已被 v1.3 更新覆盖）：主机被动 + mmap 状态缓冲区；固定 31000 网关 + HELLO(token)；用户提供 token（活跃唯一/可重入）；MJPEG 拉流；无实例上限、无槽位；生命周期管理（状态机/超时/pgid/reconcile）；采样按仿真步对齐；`vehicle.json` 含物理/相机安装/OSD；vehicle 上传；world 凸雾区；`coordinateSystem "EUN"`；地面碰撞体。
+
+---
+
+## 18. v2.1 实现增补（协议 v2 / envconfig / 硬件渲染 / 回传 / 平台）
+
+> 2026-12-18 实现后增补。**与 §1–§17 冲突处（RGB888 FB、HELLO v1、640×480/640×360、白雾/OSD、root 运行、compose shm 2g 等）以本节为准。**
+
+### 18.1 真实相机原则与视频管线
+
+- **核心原则**：服务器不返回真实摄像头不会返回的东西。`GET_FB` 只返回真实相机 JPEG，不含 OSD 红点、`fog_polygons` 整帧涂白、pose/真值/模拟器叠层。
+- 管线：
+  `Webots Camera（BGRA，默认 1280×720）→ envconfig 相机/光照扰动 → 真实相机 RGB（processed 槽，Web Camera View 用，MJPEG q88 + 缓存）→ cam_init resize/灰度/JPEG（受 envconfig jpeg_quality_cap 限制）→ fb 槽（JPEG）→ GET_FB`。
+- 旧 `track.fog_polygons` 与 `vehicle.osd` **废弃**：校验仍兼容旧文件，但不再进入相机/API/Web Camera View；相关 legacy 投影/雾函数仅保留供测试参考。Webots `Fog`（envconfig）负责真实距离雾。
+- Free View 默认 1280×720，仅 Web 观战 UI 使用，不通过 API 暴露。
+- Web MJPEG 质量 `FOGSIM_MJPEG_QUALITY` 默认 88（范围 1..100），相机视图再与 session envconfig 的 `camera.jpeg_quality_cap` 取较小值；有界 LRU JPEG 缓存 key=`(sid, view, epoch, seq, quality)`（最多 128 帧）；`main.wide` 最大宽度 1280px 避免放大。
+- 会话页新增第三视图 **下位机回传 / Algo View**（`#algo-view`），前端每 300ms 轮询 `/s/<token>/user/state` 切换 NO SIGNAL 遮罩与状态信息。
+
+### 18.2 state.bin ABI v2（`FOGSBUF2`，version 2）
+
+- 布局常量：`HEADER_SIZE=512`、`CONTROL_OFF=512`、`INPUT_OFF=768`、`CAM_OFF=832`、`IMU_OFF=960`、`CAMCFG_OFF=1088`、`FIRST_SLOT_OFF=1280`；控制/输入/相机/IMU 子结构保持原语义。
+- 帧槽（双缓冲 + seqlock，共 5 个）：
+  - `raw`：BGRA（Webots 渲染，1280×720×4）
+  - `processed`：真实相机全分辨率 RGB888（Web Camera View）
+  - `free`：Free View RGB888（默认 1280×720）
+  - `fb`：变长 JPEG（`GET_FB` 输出），容量 **2 MiB**，最大宽高 = 相机源宽高
+  - `user`：变长 JPEG（下位机 `PUT_PROC` 回传），容量 **512 KiB**，最大宽高 = 相机源宽高
+- `FrameMeta` 保持 64B packed；原 reserved 启用为 `mode`（偏移 56, u8）与 `quality`（偏移 57, u8）。
+- JPEG 槽写入规则：`bytes ≤ capacity`、`width ≤ source_w`、`height ≤ source_h`、`format=FMT_JPEG`、valid 帧必须非空；不再要求占满容量。RGB 槽仍要求 valid 帧满容量且尺寸等于槽尺寸。
+- `cam_init` 配置块（128B，独立双 seqlock）：
+  - 请求（gateway 写）：`req_ver(0,u64)`, `req_seq(8,u64)`, `req_w(16,u16)`, `req_h(18,u16)`, `req_mode(20,u8)`, `req_quality(21,u8)`
+  - 应用（postproc 写）：`app_ver(24,u64)`, `app_seq(32,u64)`, `app_w(40,u16)`, `app_h(42,u16)`, `app_mode(44,u8)`, `app_quality(45,u8)`
+  - `StateBuffer.create` 初始化默认请求/应用配置（宽度≤640 等比降采样、彩色、q80）。
+- 默认渲染分辨率：相机 1280×720、Free View 1280×720（`DEFAULT_RAW_W/H`、`DEFAULT_FREE_W/H`、C++ Layout 默认同步）；`shm_size` 调至 `4g`（约 24MB/会话，含 JPEG 槽）。
+- ABI parity、C++/Python 探针同步更新：`controllers/common/state_buffer.h`、`worker/state.py`、`tests/cpp/state_probe.cpp`、`tests/test_buffer_abi.py`。
+
+### 18.3 协议 v2（`portal/gateway.py`）
+
+- `HELLO` 必须 `proto_ver=2`，否则 `BAD_VERSION` 并断开；`HELLO_OK` 仍 type `0x00` 空 payload。
+- 新增/变更消息：
+
+| type | 方向 | 名称 | payload |
+|---|---|---|---|
+| `0x12` | C→S | `CAM_INIT` | `<HHBBH`: u16 w, u16 h, u8 mode(0彩/1灰), u8 quality(1..100), u16 rsv（8B） |
+| `0x92` | S→C | `CAM_INIT_OK` | 同 8B 生效配置 |
+| `0x13` | C→S | `PUT_PROC` | 24B 头 + JPEG（无 ACK，latest-wins） |
+| `0x81` | S→C | `FB` | 24B 头 + JPEG |
+
+- **FB 头（24B packed）**：`u32 seq, u16 width, u16 height, u8 format(=1), u8 mode, u8 quality, u8 rsv, u64 capture_ns, u32 bytes`；`capture_ns` 仍在偏移 12。
+- **`CAM_INIT` 校验**：宽/高为整数、偶数、`≥32`、不超过相机源分辨率；宽高比与源一致（容差 1%）；mode∈{0,1}；quality∈[1,100]；任一不满足返回 `ERROR BAD_CONFIG` **且保持连接**。合法请求写 cam cfg 请求并立即失效 `fb`（GET_FB → NO_FRAME），返回 `CAM_INIT_OK`；payload 长度≠8 沿用 `BAD_LEN` 关闭策略。postproc 应用新配置、写 applied 记录并重处理当前 raw 帧。
+- **`PUT_PROC` 校验**：payload≥24B；`format=1`、`bytes` 等于实际 JPEG 长度、`0 < len ≤ 512KiB`、宽高>0 且≤相机源分辨率、mode∈{0,1}；解析 JPEG SOI/EOI 与 SOF：JPEG 尺寸必须匹配头、mode=1 时分量数=1、mode=0 时分量数=3。非法返回 `ERROR BAD_IMAGE` **且保持连接**，不写槽；成功则**服务器生成递增 seq** 写入 `user` 槽（latest-wins），记录 `time.monotonic()` 推送时刻与 2s 滑动窗口（fps 估算）。reset 清空 user 槽并清空 gateway 推送状态；TCP 断开清空推送状态（立即 NO SIGNAL）。
+- **NO SIGNAL 规则**：`has_signal = connected && last_push != null && age_ms ≤ timeout_ms && user 槽有效`；`timeout_ms = FOGSIM_ALGO_TIMEOUT_MS`（默认 1000，最小 50）；未推、超时、断连均 false；恢复推流后自动 true。Web 端仅用文本/遮罩，服务端不生成占位图。
+- **接口**：`GET /s/<token>/user.mjpg`（user 槽 JPEG 原样透传，按 `(epoch, seq)` 去重）；`GET /s/<token>/user/state`（JSON：`has_signal, connected, age_ms, timeout_ms, fps, seq, width, height, mode, quality`）；`cam.mjpg`/`free.mjpg` 使用缓存编码；`session.json` 追加 `envconfig`、`renderer`、`renderer_note`。
+- 错误文本新增 `BAD_CONFIG`(-1009)、`BAD_IMAGE`(-1010)；客户端映射表同步。
+- **SDK**：新增 `user/fogsim_api.h`（C99 单头、POSIX、零依赖）、`user/fogsim_api.py`（标准库）、`user/stb_image.h`、`user/README.md`。`client/fogsim_client.h` 仅 `#include "../user/fogsim_api.h"` 并保留 `fogsim_client/fogsim_fb_meta/fogsim_connect/fogsim_get_framebuffer` 兼容别名；`client/fogsim_client.py` 转发 `user.fogsim_api`。示例 `line_follow.c`（stb_image 解码 JPEG，`-lm`）、`line_follow.py`（cv2 解码 + 可选 PUT_PROC 二值图回传）、`lap_demo.py`（cam_init 640×360 + cv2 解码）已迁移。
+
+
+### 18.4 envconfig（环境/传感器扰动，默认理想世界）
+
+- 位置：`data/envconfigs/<name>.json`；`portal/envconfigs.py` 提供校验/原子上传/列表；Web **`/envconfigs`** 管理页；首页启动表单可选 Envconfig（空 = 内置 ideal）。会话目录写解析后的 `envconfig.json` 快照，DB/`session.json` 记录名称；`seed_samples` 会补全 `envconfigs_sample/`（含 `foggy_demo.json`）。
+- 核心实现：`worker/envconfig.py`（单一真源）：`IDEAL` 默认、`validate_envconfig(data, name)` 严格校验（未知字段报错、类型/范围/长度/枚举）、`resolve_envconfig(partial)` 合并默认、`ideal_envconfig()`。
+- Schema v1（全部可选，缺省=0/关闭）：
+  - 根：`schema_version=1`、`id`(与文件名一致)、`description`、`seed`(int≥0)
+  - `fog`：`enabled`(bool)、`visibility_m`(0.01..1000)、`color_rgb`(3×int 0..255)、`fog_type` ∈ `LINEAR/EXPONENTIAL/EXPONENTIAL2`
+  - `lighting`：`exposure_ev`(-10..10)、`sky_color`(3×[0,1])、`directional_intensity`(0..5)、`directional_color`(3×[0,1])、`tint_rgb`(3×[0,4])、`flicker_hz`(0..50)、`flicker_depth`(0..1)
+  - `camera`：`exposure_ev`(-10..10)、`gamma`(0.01..5)、`blur_sigma_px`(0..50)、`motion_blur_length_px`(0..200)、`motion_blur_angle_deg`(-360..360)、`noise_gaussian_sigma`(0..128)、`salt_pepper_prob`(0..1)、`jpeg_quality_cap`(int 1..100，默认 100)、`dropout_prob`(0..1)、`latency_ms`(0..10000，保留)
+  - `imu`：`extra_accel_noise`/`extra_gyro_noise`(0..100)、`bias_walk_accel/gyro`(3×[0,10])、`scale_error`(6×[0.01,10]，默认 1)、`dropout_prob`(0..1)、`latency_ms`(0..10000，保留)
+- 语义：envconfig 层叠加在车辆基线（IMU 噪声/偏置）之上，不覆盖；固定 `seed`；相机扰动按 `(seed, epoch, seq)` 派生确定性 RNG；reset 重置 IMU env bias-walk/RNG（car_bridge），车辆 IMU RNG 保持 reset 不重播种。`latency_ms` 已校验但延迟队列留待后续阶段（当前不施加延迟）。
+- 落点：
+  - **worldgen**：`fog.enabled` → Webots `Fog { color r g b(0..1), fogType "...", visibilityRange ... }`；`lighting` 静态部分 → `Background.skyColor`、`DirectionalLight { intensity, color }`。
+  - **postproc**：`apply_camera_env` 顺序：dropout(确定性跳过) → 曝光(环境+相机 EV) + flicker → tint → gamma → 高斯模糊 → 运动模糊 → 高斯噪声 → 椒盐噪声 → clip；理想配置有快速路径直接返回原图。`encode_camera_fb`：resize(INTER_AREA) → 可选灰度 → JPEG（quality=min(cam_init q, env jpeg_quality_cap)，超 2MiB 自动降质量重试）。
+  - **scene.txt**：新增 `env_imu extra_accel X extra_gyro Y dropout P seed S scale s0..s5 walk w0..w5`；`scene_text.hpp` 解析为 `SceneConfig.env_*`。
+  - **car_bridge**：在车辆基线噪声/偏置后叠加 `base*scale + env_bias_walk + extra_noise`；bias walk 为 `b += walk*N(0,1)*sqrt(dt)`；`dropout` 时跳过该步 IMU 发布；使用独立 `env_rng(env_seed)` 与 drift 状态，reset 时清零/重播 env RNG。
+  - `fog_polygons` 白块与 OSD 废弃（见 §18.1）。
+
+### 18.5 硬件渲染（AMD/Intel 核显）与清晰度
+
+- 方案：**VirtualGL 3.1.2（`vglrun -d egl`）+ Mesa EGL + Xvfb**；Xvfb 提供显示但不提供硬件 GLX，GLX 调用由 VirtualGL 转发到 `/dev/dri/renderD*` 的 Mesa EGL。
+- 镜像：Dockerfile 安装 `libegl-mesa0`、`libgbm1`、`mesa-utils`、`util-linux` 与 VirtualGL `.deb`；Webots 缓存迁至 `/home/fogsim/.cache/Cyberbotics/Webots/assets`。
+- 部署：`compose.gpu.yaml` overlay 映射 `devices: ["/dev/dri:/dev/dri"]`；基础 `compose.yaml` 不映射，可在无 GPU 主机运行。若 render node 非全局可读，可加 `group_add: [render/video gid]`。
+- Worker 选择（`worker/session.py::select_renderer`）：`FOGSIM_RENDERER=auto`（默认）在有 `vglrun` 且有可写 `/dev/dri/renderD*` 时硬件，否则软件；`hardware` 强制硬件但不可用仍回退并记录原因；`software` 强制软件。软件设 `LIBGL_ALWAYS_SOFTWARE=1`，硬件移除该变量并使用 `[vglrun, "-d", "egl"]` 前缀。实际 renderer/note 写入 `worker.log`、`session.json` 与状态栏。
+- Xvfb 屏幕提升为 1920×1080×24；默认 Free/Camera 均 1280×720。
+- 注：当前开发机为 Intel UHD + NVIDIA；AMD 核显路径使用同一 Mesa EGL/radeonsi 机制，需在目标 AMD 主机复测一次并确认 `/dev/dri` 权限。
+
+### 18.6 会话删除与数据权限
+
+- `SessionManager.delete_session(sid)`：仅 `stopped/failed` 可删；路径防穿越；清理 `_active_procs`/`_stall_track`/BufferPool、`/dev/shm/fogsim/<sid>`、`data/sessions/<sid>`、DB 行；token 立即释放可复用。活跃会话抛出 `InvalidSessionState`。
+- `delete_by_token(token, stop_active=True)`：活跃会话先 `stop_sid` 再删；`delete_finished()` 批量清理终态。
+- 路由/UI：`POST /sessions/{sid}/delete`（终态 Delete；活跃需 `stop=1` 的 Stop & Delete）、`POST /s/{token}/delete`、`POST /sessions/clear-finished`；首页列表 Actions 列（二次确认）与 Clear finished 按钮。
+- 容器降权：`docker/entrypoint.sh` 以 root 启动时 `chown -R ${FOGSIM_UID:-1000}:${FOGSIM_GID:-1000}` 到 `/data`、`/home/fogsim`、`/tmp/fogsim`，准备 `/tmp/.X11-unix`，然后 `setpriv --reuid --regid --keep-groups` 运行 uvicorn/worker/Webots。修复历史 root 属主 `./data`；compose 传入 UID/GID 且 `shm_size: 4g`。
+
+### 18.7 测试与验收增补
+
+- 测试覆盖（本地 `pytest`）：会话删除/Stop&Delete/Clear finished、路径安全、envconfig 快照；协议 v2 握手/错误/CAM_INIT 合法非法（BAD_CONFIG 保持连接）/JPEG FB 头/PUT_PROC 合法非法（BAD_IMAGE 保持连接）/latest-wins；NO SIGNAL 超时/恢复/断连（实时 gateway + HTTP state）；ABI v2 新槽位/JPEG 变长写/cam cfg parity；postproc 真实相机纯净性（无 OSD/白雾）、cam_init 灰度/缩放/质量上限、envconfig 确定性/丢帧；worldgen Fog/灯光/env_imu 与 C++ parser；renderer 选择与回退；客户端/C 探针/示例编译（`-lm`）；lap_demo 合成帧单元测试。
+- 容器验证：重建镜像、真实 Webots 会话（软件/硬件路径）启动、`GET_FB` JPEG 解码、`CAM_INIT` 切换、`PUT_PROC` 回传、页面对应状态；`lap_demo.py` 在 national2025 回归一圈。
+
+### 18.8 已知限制 / 后续
+
+- `latency_ms` 仅进入 schema/校验，尚未实现真实延迟队列（相机/IMU）。
+- Web Camera View 始终显示全分辨率真实相机画面（不做 `cam_init` 降采样），下位机输出格式由 `CAM_INIT` 单独决定。
+- `PUT_PROC` 为最新帧覆盖、无历史缓冲、不落盘；Algo View NO SIGNAL 由前端轮询判定，MJPEG 流本身保持连接。
+- 硬件渲染依赖宿主机驱动/render node 权限；VirtualGL 与个别 GPU 驱动组合需实测，可随时以 `FOGSIM_RENDERER=software` 回退。

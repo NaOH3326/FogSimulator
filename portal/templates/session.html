@@ -14,6 +14,7 @@
   <a href="/">Sessions</a>
   <a href="/worlds">Worlds</a>
   <a href="/vehicles">Vehicles</a>
+  <a href="/envconfigs">Envconfigs</a>
   <span class="spacer"></span>
   <span class="credit">designed by <strong>钠的水溶液</strong></span>
   <span>API: {{ api_host }}:{{ api_port }}</span>
@@ -26,6 +27,7 @@
     <span class="chip"><b>API</b><code>{{ api_host }}:{{ api_port }}</code></span>
     <span class="chip"><b>World</b>{{ row.world }}</span>
     <span class="chip"><b>Vehicle</b>{{ row.vehicle }}</span>
+    <span class="chip"><b>Envconfig</b>{{ row.envconfig or 'ideal' }}</span>
     <span class="chip"><b>Status</b>{{ row.status }}</span>
     <span class="chip"><b>Logs</b>
       <a href="/s/{{ token }}/logs/worker.log">worker.log</a>
@@ -53,9 +55,23 @@
     <section class="view-card">
       <div class="view-head">
         <h2>Camera View</h2>
-        <span class="hint">onboard camera · fog / OSD processed</span>
+        <span class="hint">onboard camera · real sensor feed (GET_FB JPEG via cam_init)</span>
       </div>
       <img src="/s/{{ token }}/cam.mjpg" draggable="false" alt="camera view">
+    </section>
+    <section class="view-card" id="algo-view" data-token="{{ token }}"
+             data-state-url="/s/{{ token }}/user/state">
+      <div class="view-head">
+        <h2>下位机回传 / Algo View</h2>
+        <span class="hint">optional PUT_PROC debug images · shows NO SIGNAL after timeout</span>
+        <span class="signal-info" id="algo-info">waiting…</span>
+      </div>
+      <div class="algo-stage no-signal">
+        <img src="/s/{{ token }}/user.mjpg" draggable="false" alt="algo view">
+        <div class="no-signal-overlay">
+          <div><b>NO SIGNAL</b><span>等待下位机 PUT_PROC 回传图像…</span></div>
+        </div>
+      </div>
     </section>
   </div>
 </main>

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "foggy_demo",
+  "description": "Demo disturbances: optical fog, dim light, camera noise/blur and IMU drift",
+  "seed": 2025,
+  "fog": {
+    "enabled": true,
+    "visibility_m": 4.5,
+    "color_rgb": [235, 240, 245],
+    "fog_type": "EXPONENTIAL2"
+  },
+  "lighting": {
+    "exposure_ev": -0.35,
+    "sky_color": [0.5, 0.58, 0.7],
+    "directional_intensity": 0.75,
+    "directional_color": [1.0, 0.96, 0.9],
+    "tint_rgb": [0.98, 1.0, 1.03],
+    "flicker_hz": 0.0,
+    "flicker_depth": 0.0
+  },
+  "camera": {
+    "exposure_ev": 0.0,
+    "gamma": 1.0,
+    "blur_sigma_px": 0.6,
+    "motion_blur_length_px": 0.0,
+    "motion_blur_angle_deg": 0.0,
+    "noise_gaussian_sigma": 4.0,
+    "salt_pepper_prob": 0.002,
+    "jpeg_quality_cap": 80,
+    "dropout_prob": 0.02,
+    "latency_ms": 0.0
+  },
+  "imu": {
+    "extra_accel_noise": 0.05,
+    "extra_gyro_noise": 0.01,
+    "bias_walk_accel": [0.005, 0.005, 0.005],
+    "bias_walk_gyro": [0.001, 0.001, 0.001],
+    "scale_error": [1.01, 0.99, 1.02, 1.01, 0.99, 1.0],
+    "dropout_prob": 0.0,
+    "latency_ms": 0.0
+  }
+}

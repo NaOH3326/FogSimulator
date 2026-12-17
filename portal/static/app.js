@@ -74,3 +74,54 @@
     schedule();
   }, { passive: false });
 })();
+
+// Lower-controller algo view: poll /user/state and overlay NO SIGNAL on loss.
+(function () {
+  const root = document.getElementById("algo-view");
+  if (!root) return;
+  const token = root.dataset.token;
+  const stateUrl = root.dataset.stateUrl || `/s/${encodeURIComponent(token)}/user/state`;
+  const stage = root.querySelector(".algo-stage");
+  const info = root.querySelector(".signal-info");
+  const img = root.querySelector("img");
+  let lastOn = null;
+
+  function apply(state) {
+    const on = !!(state && state.has_signal);
+    stage.classList.toggle("no-signal", !on);
+    if (on) {
+      const parts = [];
+      if (state.width && state.height) parts.push(`${state.width}x${state.height}`);
+      parts.push(state.mode ? "gray" : "color");
+      if (state.fps) parts.push(`${Number(state.fps).toFixed(1)} fps`);
+      if (state.age_ms != null) parts.push(`age ${Math.round(state.age_ms)}ms`);
+      info.textContent = parts.join(" · ");
+      if (lastOn === false && img) {
+        img.src = `/s/${encodeURIComponent(token)}/user.mjpg?t=${Date.now()}`;
+      }
+    } else if (state) {
+      info.textContent = state.connected
+        ? `no recent PUT_PROC (timeout ${state.timeout_ms}ms)`
+        : "lower controller disconnected";
+    } else {
+      info.textContent = "waiting for signal…";
+    }
+    lastOn = on;
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(stateUrl, { cache: "no-store" });
+      if (!r.ok) {
+        apply(null);
+        return;
+      }
+      apply(await r.json());
+    } catch (e) {
+      apply(null);
+    }
+  }
+
+  poll();
+  setInterval(poll, 300);
+})();

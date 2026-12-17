@@ -179,11 +179,31 @@ def test_seed_samples(tmp_path, shm_root):
     assert (m.worlds_dir / "demo" / "track.png").is_file()
     assert (m.worlds_dir / "national2025" / "world.json").is_file()
     assert (m.vehicles_dir / "demo_car.json").is_file()
+    assert (m.envconfigs_dir / "foggy_demo.json").is_file()
     # Existing sample must not be overwritten or duplicated.
     sentinel = m.worlds_dir / "demo" / "world.json"
     sentinel.write_text("custom")
     m.seed_samples()
     assert sentinel.read_text() == "custom"
+    # Old bundled demo_car (640x480 camera) is upgraded once; custom files stay.
+    import copy
+    old_vehicle = json.loads((root / "vehicles_sample" / "demo_car.json").read_text())
+    old_vehicle["sensors"]["camera"]["width"] = 640
+    old_vehicle["sensors"]["camera"]["height"] = 480
+    (m.vehicles_dir / "demo_car.json").write_text(json.dumps(old_vehicle))
+    m.seed_samples()
+    upgraded = json.loads((m.vehicles_dir / "demo_car.json").read_text())
+    assert upgraded["sensors"]["camera"]["width"] == 1280
+    assert upgraded["sensors"]["camera"]["height"] == 720
+    custom = copy.deepcopy(upgraded)
+    custom["vehicle"]["physics"]["mass_kg"] = 1.7
+    custom["sensors"]["camera"]["width"] = 640
+    custom["sensors"]["camera"]["height"] = 480
+    (m.vehicles_dir / "demo_car.json").write_text(json.dumps(custom))
+    m.seed_samples()
+    kept = json.loads((m.vehicles_dir / "demo_car.json").read_text())
+    assert kept["vehicle"]["physics"]["mass_kg"] == 1.7
+    assert kept["sensors"]["camera"]["width"] == 640
     m.pool.close_all()
 
 
@@ -233,3 +253,50 @@ def test_reconcile_retention_and_shutdown(manager):
     asyncio.run(manager.shutdown())
     assert called == ["shut0001"]
 
+
+def test_delete_session_and_envconfig_snapshot(manager):
+    from portal.envconfigs import upload_envconfig
+    env = {
+        "schema_version": 1, "id": "noisy", "seed": 11,
+        "fog": {"enabled": True, "visibility_m": 4.0},
+        "camera": {"noise_gaussian_sigma": 3.0},
+    }
+    upload_envconfig(manager.envconfigs_dir, "noisy", json.dumps(env).encode())
+    manager._spawn = SpawnRecorder(pid=888001)
+    row, existing = manager.create_session("del1", "demo", "demo_car", "noisy")
+    assert existing is False and row["envconfig"] == "noisy"
+    sid = row["id"]
+    snap = json.loads((manager.session_dir(sid) / "envconfig.json").read_text())
+    assert snap["id"] == "noisy" and snap["fog"]["enabled"] is True
+    assert snap["camera"]["noise_gaussian_sigma"] == 3.0
+    assert snap["camera"]["jpeg_quality_cap"] == 100  # resolved ideal default
+    b = make_state_buffer(manager, sid, 64, 48, free_w=16, free_h=12)
+    b.close()
+    with pytest.raises(InvalidSessionState):
+        manager.delete_session(sid)
+    manager._update_status(sid, "failed", ("starting",), message="x",
+                           stopped_at=utc_now())
+    manager._active_procs.pop(sid, None)
+    sdir = manager.session_dir(sid)
+    (sdir / "worker.log").write_text("x")
+    shm_dir = Path(manager.state_path(sid)).parent
+    assert shm_dir.exists()
+    assert manager.delete_session(sid) is True
+    assert manager.get_by_sid(sid) is None and not sdir.exists()
+    assert not shm_dir.exists()
+    with pytest.raises(SessionNotFound):
+        manager.delete_session(sid)
+
+    manager._spawn = SpawnRecorder(pid=888002)
+    row2, _ = manager.create_session("del2", "demo", "demo_car")
+    manager._active_procs[row2["id"]].rc = 0
+    with pytest.raises(InvalidSessionState):
+        asyncio.run(manager.delete_by_token("del2"))
+    assert asyncio.run(manager.delete_by_token("del2", stop_active=True)) is True
+    assert manager.get_by_sid(row2["id"]) is None
+
+    with pytest.raises(ValidationError):
+        manager.create_session("del3", "demo", "demo_car", "missing_env")
+    insert_session(manager, token="f1", sid="fin00001", status="stopped")
+    insert_session(manager, token="f2", sid="fin00002", status="failed")
+    assert manager.delete_finished() == 2

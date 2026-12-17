@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · Envconfigs</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <b>FogSim</b>
+  <a href="/">Sessions</a>
+  <a href="/worlds">Worlds</a>
+  <a href="/vehicles">Vehicles</a>
+  <a href="/envconfigs">Envconfigs</a>
+  <span class="spacer"></span>
+  <span class="credit">designed by <strong>钠的水溶液</strong></span>
+</header>
+<main>
+  <h1>Envconfigs</h1>
+  <p class="hint">Environment / sensor disturbances. Starting a session without an envconfig uses the ideal world (no added disturbances).</p>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <table>
+    <tr><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    {% for e in envconfigs %}
+    <tr>
+      <td>{{ e.name }}</td>
+      <td>{% if e.valid %}OK{% else %}<span class="error">{{ e.errors | join('; ') }}</span>{% endif %}</td>
+      <td>{% if e.summary %}fog={{ e.summary.fog }} (vis={{ e.summary.visibility_m }}m), cam_noise={{ e.summary.camera_noise }}, imu_noise={{ e.summary.imu_noise }}, dropout={{ e.summary.dropout }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <h2>Upload Envconfig</h2>
+  <form method="post" action="/envconfigs/upload" enctype="multipart/form-data" class="form-col">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+    <label>envconfig.json <input type="file" name="envconfig_json" accept=".json" required></label>
+    <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
+    <button type="submit">Upload</button>
+  </form>
+</main>
+<footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

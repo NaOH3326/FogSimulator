@@ -1,7 +1,11 @@
-"""Worker post-processing: BGRA->RGB888, convex fog white-out, OSD overlay.
+"""Worker camera pipeline: BGRA->RGB888 sensor image + envconfig perturbations.
 
-Writes the processed camera slot from the raw slot; handles epoch/valid so a
-reset masks the snapshot (GET_FB -> NO_FRAME) until a new raw frame arrives.
+The ``processed`` slot now carries the *real* full-resolution camera image
+(no white-out fog polygons / no OSD / no simulator overlays). The ``fb`` JPEG
+slot is generated from the same image according to the latest ``cam_init``
+request (resize / grayscale / JPEG quality cap). The optional legacy helpers
+for polygon fog and OSD raycasting remain for compatibility/tests only and are
+never applied to the camera output.
 """
 
 from __future__ import annotations
@@ -10,10 +14,15 @@ import math
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import cv2
 import numpy as np
 
 from . import frames
-from .state import Frame, FrameMeta, FMT_RGB888, StateBuffer
+from .envconfig import resolve_envconfig
+from .state import (
+    FB_CAPACITY, FMT_JPEG, FMT_RGB888, MODE_GRAY, CamConfig, Frame, FrameMeta,
+    StateBuffer, StateBufferBusy,
+)
 
 
 def bgra_to_rgb(pixels: bytes, width: int, height: int) -> np.ndarray:
@@ -163,37 +172,134 @@ def _draw_dots(rgb: np.ndarray, pixels: Iterable[Tuple[int, int]],
             rgb[y0:y1, x0:x1, :] = col
 
 
-def process_raw_frame(raw: Frame, world: Dict[str, Any], vehicle: Dict[str, Any]) -> np.ndarray:
+def apply_camera_env(rgb: np.ndarray, env: Dict[str, Any], epoch: int,
+                     seq: int, capture_ns: int) -> Optional[np.ndarray]:
+    """Apply envconfig camera/lighting sensor disturbances deterministically.
+
+    Returns None when the frame is dropped (camera.dropout_prob).
+    """
+    cam = env.get("camera", {})
+    light = env.get("lighting", {})
+    p_drop = float(cam.get("dropout_prob", 0.0))
+    ev = float(light.get("exposure_ev", 0.0)) + float(cam.get("exposure_ev", 0.0))
+    hz = float(light.get("flicker_hz", 0.0))
+    depth = float(light.get("flicker_depth", 0.0))
+    tint = light.get("tint_rgb", [1.0, 1.0, 1.0])
+    t0, t1, t2 = float(tint[0]), float(tint[1]), float(tint[2])
+    gamma = float(cam.get("gamma", 1.0))
+    blur = float(cam.get("blur_sigma_px", 0.0))
+    mlen = float(cam.get("motion_blur_length_px", 0.0))
+    sigma = float(cam.get("noise_gaussian_sigma", 0.0))
+    sp = float(cam.get("salt_pepper_prob", 0.0))
+    if (p_drop <= 0.0 and abs(ev) < 1e-12 and not (hz > 0.0 and depth > 0.0)
+            and abs(t0 - 1.0) < 1e-9 and abs(t1 - 1.0) < 1e-9
+            and abs(t2 - 1.0) < 1e-9 and abs(gamma - 1.0) < 1e-9
+            and blur <= 0.0 and mlen < 2.0 and sigma <= 0.0 and sp <= 0.0):
+        return rgb
+    seed = int(env.get("seed", 0) or 0)
+    rng = np.random.default_rng(
+        (seed * 2654435761 + int(epoch) * 1000003 + int(seq) * 7919) & 0xFFFFFFFF)
+    if p_drop > 0.0 and rng.random() < p_drop:
+        return None
+    img = rgb.astype(np.float32)
+    gain = 2.0 ** ev
+    if hz > 0.0 and depth > 0.0:
+        t = float(capture_ns) / 1e9
+        gain *= max(0.0, 1.0 + depth * 0.5 * math.sin(2.0 * math.pi * hz * t))
+    img *= gain
+    img *= np.array([t0, t1, t2], dtype=np.float32)
+    if abs(gamma - 1.0) > 1e-9:
+        np.clip(img, 0.0, 255.0, out=img)
+        img = 255.0 * np.power(img / 255.0, 1.0 / gamma)
+    if blur > 0.0:
+        img = cv2.GaussianBlur(img, (0, 0), sigmaX=blur, sigmaY=blur,
+                               borderType=cv2.BORDER_REFLECT)
+    if mlen >= 2.0:
+        n = max(2, min(101, int(round(mlen))))
+        kernel = np.zeros((n, n), dtype=np.float32)
+        c = (n - 1) / 2.0
+        ang = math.radians(float(cam.get("motion_blur_angle_deg", 0.0)))
+        for t in np.linspace(-c, c, max(2, n)):
+            x = int(round(c + t * math.cos(ang)))
+            y = int(round(c + t * math.sin(ang)))
+            if 0 <= x < n and 0 <= y < n:
+                kernel[y, x] = 1.0
+        s = float(kernel.sum())
+        if s > 0.0:
+            img = cv2.filter2D(img, -1, kernel / s, borderType=cv2.BORDER_REFLECT)
+    if sigma > 0.0:
+        img = img + rng.normal(0.0, sigma, img.shape).astype(np.float32)
+    if sp > 0.0:
+        r = rng.random(img.shape[:2])
+        img[r < sp * 0.5] = 0.0
+        img[r > 1.0 - sp * 0.5] = 255.0
+    return np.clip(img, 0.0, 255.0).astype(np.uint8)
+
+
+def process_raw_frame(raw: Frame, world: Optional[Dict[str, Any]] = None,
+                      vehicle: Optional[Dict[str, Any]] = None,
+                      envconfig: Optional[Dict[str, Any]] = None) -> Optional[np.ndarray]:
+    """Return the real camera image for one raw frame (None if dropped)."""
     w, h = raw.meta.width, raw.meta.height
     rgb = bgra_to_rgb(raw.pixels, w, h)
-    pose = (raw.meta.pose_x, raw.meta.pose_y, raw.meta.pose_yaw)
-    cam = vehicle.get("sensors", {}).get("camera", {})
-    mount_cfg = cam.get("mount", {})
-    mount = (float(mount_cfg.get("x_m", 0.12)), float(mount_cfg.get("y_m", 0.0)),
-             float(mount_cfg.get("z_m", 0.16)), float(mount_cfg.get("pitch_deg", 0.0)))
-    if camera_fogged(world, pose, mount):
-        rgb[:, :, :] = 255
-    osd_pixels = compute_osd_pixels(world, vehicle, pose)
-    if osd_pixels:
-        osd = {**{"color_rgb": [255, 0, 0]}, **vehicle.get("osd", {})}
-        _draw_dots(rgb, osd_pixels, osd.get("color_rgb", [255, 0, 0]))
-    return rgb
+    env = resolve_envconfig(envconfig)
+    return apply_camera_env(rgb, env, raw.meta.epoch, raw.meta.seq,
+                            raw.meta.capture_ns)
+
+
+def encode_camera_fb(rgb: np.ndarray, width: int, height: int, mode: int,
+                     quality: int, quality_cap: int = 100
+                     ) -> Tuple[bytes, int, int, int, int]:
+    """Resize / grayscale / JPEG-encode the real camera image for GET_FB."""
+    img = rgb
+    h, w = img.shape[:2]
+    tw, th = int(width), int(height)
+    if tw <= 0 or th <= 0:
+        tw, th = w, h
+    if (w, h) != (tw, th):
+        interp = cv2.INTER_AREA if (tw < w or th < h) else cv2.INTER_LINEAR
+        img = cv2.resize(img, (tw, th), interpolation=interp)
+    if int(mode) == MODE_GRAY:
+        enc_img = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    else:
+        # OpenCV JPEG encoder expects BGR; camera pixels are RGB.
+        enc_img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    out_h, out_w = enc_img.shape[:2]
+    q = max(1, min(100, int(quality), int(quality_cap)))
+    jpg = b""
+    while q >= 1:
+        ok, enc = cv2.imencode(".jpg", enc_img, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+        if ok:
+            jpg = enc.tobytes()
+            if len(jpg) <= FB_CAPACITY:
+                break
+        if q <= 10:
+            break
+        q = max(10, q - 15)
+    if not jpg:
+        raise RuntimeError("JPEG encode failed")
+    if len(jpg) > FB_CAPACITY:
+        raise RuntimeError("JPEG exceeds FB slot capacity")
+    return jpg, out_w, out_h, int(mode), int(q)
 
 
 class PostProcessor:
-    """Runs in a background thread; sole writer of the processed frame slot."""
+    """Background camera pipeline; writes processed RGB + FB JPEG slots."""
 
     def __init__(self, state_path: str, world: Dict[str, Any], vehicle: Dict[str, Any],
-                 poll_s: float = 0.005):
+                 poll_s: float = 0.005, envconfig: Optional[Dict[str, Any]] = None):
         self.state_path = state_path
         self.world = world
         self.vehicle = vehicle
+        self.env = resolve_envconfig(envconfig)
         self.poll_s = poll_s
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.processed_epoch = 0
         self.processed_seq: Optional[int] = 0
         self.last_version = -1
+        self.cfg = CamConfig(quality=80)
+        self.cfg_req_seq = -1
         self.error: Optional[str] = None
 
     def stop(self) -> None:
@@ -205,29 +311,69 @@ class PostProcessor:
         self._thread = threading.Thread(target=self.run, name="fogsim-postproc", daemon=True)
         self._thread.start()
 
+    def _apply_config(self, buf: StateBuffer, req: CamConfig, epoch: int) -> None:
+        self.cfg = req
+        try:
+            buf.fb.invalidate(epoch, 0)
+        except Exception:
+            pass
+        try:
+            buf.write_cam_config_applied(req.req_seq, req.width, req.height,
+                                         req.mode, req.quality)
+        except Exception:
+            pass
+        self.last_version = -1
+
     def step_once(self, buf: StateBuffer) -> bool:
         version = buf.raw.version()
-        raw = buf.raw.read()
+        raw = buf.raw.read(max_retries=1000)
         m = raw.meta
+        changed = False
+        try:
+            req = buf.read_cam_config_request(max_retries=1000)
+        except Exception:
+            req = self.cfg
+        if req.req_seq != self.cfg_req_seq:
+            self._apply_config(buf, req, m.epoch if m.valid else buf.reset_epoch())
+            self.cfg_req_seq = req.req_seq
+            changed = True
         if m.epoch != self.processed_epoch or not m.valid:
-            if m.epoch != self.processed_epoch or self.processed_seq != 0:
+            if (m.epoch != self.processed_epoch or self.processed_seq != 0 or changed):
                 buf.processed.write(FrameMeta(
                     epoch=m.epoch, seq=0, capture_ns=0, width=buf.layout.proc_w,
                     height=buf.layout.proc_h, format=FMT_RGB888, valid=0, bytes=0), b"")
+                buf.fb.invalidate(m.epoch, 0)
                 self.processed_epoch = m.epoch
                 self.processed_seq = 0
                 self.last_version = version
                 return True
             return False
-        if version == self.last_version and m.seq == self.processed_seq:
+        if version == self.last_version and m.seq == self.processed_seq and not changed:
             return False
-        rgb = process_raw_frame(raw, self.world, self.vehicle)
+        rgb = process_raw_frame(raw, self.world, self.vehicle, envconfig=self.env)
+        if rgb is None:
+            # Simulated camera frame drop: hold the previous processed/FB frame.
+            self.processed_epoch = m.epoch
+            self.processed_seq = m.seq
+            self.last_version = version
+            return False
         meta = FrameMeta(
             epoch=m.epoch, seq=m.seq, capture_ns=m.capture_ns,
             width=m.width, height=m.height, format=FMT_RGB888, valid=1,
             pose_x=m.pose_x, pose_y=m.pose_y, pose_yaw=m.pose_yaw,
             bytes=int(rgb.size))
         buf.processed.write(meta, rgb.tobytes())
+        cfg = self.cfg
+        cap = int(self.env["camera"].get("jpeg_quality_cap", 100))
+        jpg, ow, oh, mode, quality = encode_camera_fb(
+            rgb, cfg.width or buf.layout.raw_w, cfg.height or buf.layout.raw_h,
+            cfg.mode, cfg.quality, cap)
+        fb_meta = FrameMeta(
+            epoch=m.epoch, seq=m.seq, capture_ns=m.capture_ns,
+            width=ow, height=oh, format=FMT_JPEG, valid=1,
+            pose_x=m.pose_x, pose_y=m.pose_y, pose_yaw=m.pose_yaw,
+            bytes=len(jpg), mode=mode, quality=quality)
+        buf.fb.write(fb_meta, jpg)
         self.processed_epoch = m.epoch
         self.processed_seq = m.seq
         self.last_version = version
@@ -240,6 +386,9 @@ class PostProcessor:
                     did = False
                     try:
                         did = self.step_once(buf)
+                    except StateBufferBusy:
+                        # Normal seqlock contention under high frame rates; retry silently.
+                        did = False
                     except Exception as exc:
                         self.error = f"{type(exc).__name__}: {exc}"
                     if not did:

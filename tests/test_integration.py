@@ -43,8 +43,10 @@ def test_full_session_flow(tmp_path, monkeypatch):
     manager.api_port = port
     row = None
     try:
-        row, existing = manager.create_session("itest", "demo", "demo_car")
+        row, existing = manager.create_session(
+            "itest", "demo", "demo_car", "foggy_demo")
         assert not existing
+        assert row["envconfig"] == "foggy_demo"
         deadline = time.time() + 60
         while time.time() < deadline:
             manager.monitor_once()
@@ -56,22 +58,41 @@ def test_full_session_flow(tmp_path, monkeypatch):
 
         c = FogSimClient()
         c.connect("127.0.0.1", port, "itest")
-        deadline = time.time() + 10.0
+        assert c.cam_init(320, 180, gray=False, quality=80) == (320, 180, 0, 80)
+        deadline = time.time() + 15.0
         meta = None
-        pixels = b""
+        jpeg = b""
         while time.time() < deadline:
             try:
-                meta, pixels = c.get_framebuffer()
+                meta, jpeg = c.get_framebuffer()
             except Exception:
                 time.sleep(0.1)
                 continue
-            if pixels and any(pixels):
+            if (meta.width == 320 and meta.height == 180 and meta.format == 1
+                    and meta.bytes > 0 and meta.mode == 0 and meta.quality <= 80):
                 break
             time.sleep(0.1)
-        assert meta is not None and meta.width > 0 and meta.height > 0
-        assert len(pixels) == meta.bytes and any(pixels)
+        assert meta is not None and (meta.width, meta.height) == (320, 180)
+        assert meta.format == 1 and meta.mode == 0 and meta.quality <= 80
+        assert len(jpeg) == meta.bytes and jpeg[:2] == b"\xff\xd8"
+        assert jpeg[-2:] == b"\xff\xd9"
         imu = c.get_imu()
         assert imu.az == pytest.approx(9.81, abs=2.0)
+        # Optional lower-controller debug return channel.
+        c.send_processed(jpeg)
+        deadline = time.time() + 3.0
+        got_user = False
+        buf = manager.pool.get(row["id"], manager.state_path(row["id"]))
+        while time.time() < deadline:
+            try:
+                u = buf.user.read()
+                if u.meta.valid and u.pixels == jpeg:
+                    got_user = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.05)
+        assert got_user
         c.set_motorspeed(0.5, 0.5)
         c.set_servo(10.0)
         time.sleep(0.8)
@@ -79,6 +100,7 @@ def test_full_session_flow(tmp_path, monkeypatch):
         assert meta2.seq >= meta.seq
         manager.reset_token("itest")
         time.sleep(0.5)
+        assert buf.user.read().meta.valid == 0
         manager.pause_token("itest", True)
         time.sleep(0.5)
         manager.monitor_once()

@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from portal.envconfigs import (
+    list_envconfigs, upload_envconfig, validate_envconfig_data,
+)
+from portal.validation import ValidationError
+from worker import worldgen
+from worker.envconfig import (
+    ideal_envconfig, resolve_envconfig, validate_envconfig,
+)
+from worker.postproc import (
+    PostProcessor, apply_camera_env, encode_camera_fb, process_raw_frame,
+)
+from worker.state import (
+    FB_CAPACITY, FMT_JPEG, FMT_RGB888, MODE_GRAY, Frame, FrameMeta, StateBuffer,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _foggy():
+    return json.loads(
+        (ROOT / "envconfigs_sample" / "foggy_demo.json").read_text())
+
+
+def test_envconfig_validation_and_resolution():
+    data = _foggy()
+    assert validate_envconfig(data) == []
+    validate_envconfig_data(data, name="foggy_demo")
+    resolved = resolve_envconfig(data)
+    assert resolved["fog"]["visibility_m"] == 4.5
+    assert resolved["camera"]["jpeg_quality_cap"] == 80
+    assert resolved["imu"]["latency_ms"] == 0.0
+    ideal = ideal_envconfig()
+    assert ideal["fog"]["enabled"] is False
+    assert ideal["camera"]["noise_gaussian_sigma"] == 0.0
+    assert ideal["camera"]["jpeg_quality_cap"] == 100
+    assert ideal["imu"]["scale_error"] == [1.0] * 6
+    merged = resolve_envconfig({"camera": {"noise_gaussian_sigma": 2.0}})
+    assert merged["camera"]["noise_gaussian_sigma"] == 2.0
+    assert merged["camera"]["jpeg_quality_cap"] == 100
+
+    bad = copy.deepcopy(data)
+    bad["unknown"] = 1
+    assert any("unknown field" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["schema_version"] = 2
+    assert any("schema_version" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["id"] = "other"
+    assert any("equal envconfig name" in e for e in validate_envconfig(bad, name="foggy_demo"))
+    bad = copy.deepcopy(data)
+    bad["fog"]["visibility_m"] = 0
+    assert any("visibility_m" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["fog"]["color_rgb"] = [1, 2, 300]
+    assert any("color_rgb" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["camera"]["jpeg_quality_cap"] = 101
+    assert any("jpeg_quality_cap" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["camera"]["salt_pepper_prob"] = 1.5
+    assert any("salt_pepper_prob" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["imu"]["scale_error"] = [1.0, 1.0]
+    assert any("scale_error" in e for e in validate_envconfig(bad))
+    bad = copy.deepcopy(data)
+    bad["imu"]["extra_field"] = 1
+    assert any("imu.extra_field" in e for e in validate_envconfig(bad))
+
+
+def test_envconfig_upload_and_listing(tmp_path):
+    data = _foggy()
+    dest = upload_envconfig(tmp_path, "foggy_demo", json.dumps(data).encode())
+    assert dest == tmp_path / "foggy_demo.json"
+    items = list_envconfigs(tmp_path)
+    assert len(items) == 1 and items[0]["name"] == "foggy_demo" and items[0]["valid"]
+    assert items[0]["summary"]["fog"] is True
+    with pytest.raises(ValidationError):
+        upload_envconfig(tmp_path, "foggy_demo", json.dumps(data).encode())
+    upload_envconfig(tmp_path, "foggy_demo", json.dumps(data).encode(), overwrite=True)
+    with pytest.raises(ValidationError):
+        upload_envconfig(tmp_path, "bad", b'{"schema_version": 1, "id": "bad", "fog": {"enabled": "yes"}}')
+    with pytest.raises(ValidationError):
+        upload_envconfig(tmp_path, "..", json.dumps(data).encode())
+    assert not list(tmp_path.glob(".*tmp*"))
+
+
+def test_worldgen_envconfig_fog_lighting_and_scene(sample_world, sample_vehicle):
+    env = resolve_envconfig(_foggy())
+    wbt = worldgen.build_world_wbt(
+        sample_world, sample_vehicle, "/tmp/track.png", "/tmp/sid",
+        "/dev/shm/fogsim/x/state.bin", envconfig=env)
+    assert "Fog {" in wbt
+    assert 'fogType "EXPONENTIAL2"' in wbt
+    assert "visibilityRange 4.5" in wbt
+    assert "skyColor [ 0.5 0.58 0.7 ]" in wbt
+    assert "intensity 0.75" in wbt
+    scene = worldgen.build_scene_text(
+        sample_world, sample_vehicle, "/dev/shm/fogsim/x/state.bin", envconfig=env)
+    assert ("env_imu extra_accel 0.05 extra_gyro 0.01 dropout 0 seed 2025 "
+            "scale 1.01 0.99 1.02 1.01 0.99 1 "
+            "walk 0.005 0.005 0.005 0.001 0.001 0.001") in scene
+
+def test_camera_env_disturbances_deterministic():
+    rgb = np.full((12, 16, 3), 100, dtype=np.uint8)
+    env = resolve_envconfig({"seed": 5, "lighting": {"exposure_ev": 1.0}})
+    out = apply_camera_env(rgb, env, 0, 1, 0)
+    assert out.shape == rgb.shape and int(out.min()) >= 199
+
+    noisy = resolve_envconfig({
+        "seed": 9, "camera": {"noise_gaussian_sigma": 12.0, "blur_sigma_px": 0.8}})
+    a = apply_camera_env(rgb, noisy, epoch=1, seq=3, capture_ns=0)
+    b = apply_camera_env(rgb, noisy, epoch=1, seq=3, capture_ns=0)
+    c = apply_camera_env(rgb, noisy, epoch=1, seq=4, capture_ns=0)
+    assert np.array_equal(a, b)
+    assert not np.array_equal(a, c)
+    assert np.abs(a.astype(int) - 100).mean() > 0.5
+
+    tinted = resolve_envconfig({"lighting": {"tint_rgb": [2.0, 0.5, 1.0]}})
+    t = apply_camera_env(rgb, tinted, 0, 1, 0)
+    assert tuple(int(v) for v in t[0, 0]) == (200, 50, 100)
+
+    drop = resolve_envconfig({"camera": {"dropout_prob": 1.0}})
+    assert apply_camera_env(rgb, drop, 0, 1, 0) is None
+    raw = Frame(FrameMeta(epoch=0, seq=1, width=16, height=12, valid=1),
+                bytes([10, 20, 30, 255]) * (16 * 12))
+    assert process_raw_frame(raw, None, None, envconfig=drop) is None
+    assert process_raw_frame(raw, None, None) is not None
+
+
+def test_postproc_cam_init_gray_quality_cap(
+        shm_root, sample_world, sample_vehicle):
+    path = str(shm_root / "envcam" / "state.bin")
+    buf = StateBuffer.create(path, 128, 72, free_w=16, free_h=12)
+    bgra = np.zeros((72, 128, 4), dtype=np.uint8)
+    bgra[..., 0] = 10
+    bgra[..., 1] = np.linspace(0, 255, 128, dtype=np.uint8)[None, :]
+    bgra[..., 2] = 200
+    bgra[..., 3] = 255
+    raw_pix = bgra.tobytes()
+    env = resolve_envconfig({"seed": 3, "camera": {"jpeg_quality_cap": 60}})
+    pp = PostProcessor(path, sample_world, sample_vehicle, envconfig=env)
+    buf.write_cam_config_request(64, 36, MODE_GRAY, 95)
+    buf.raw.write(FrameMeta(epoch=0, seq=1, capture_ns=123, valid=1,
+                            pose_x=0.5, pose_y=2.0, pose_yaw=0.0), raw_pix)
+    assert pp.step_once(buf) is True
+    proc = buf.processed.read()
+    assert proc.meta.valid == 1 and proc.meta.format == FMT_RGB888
+    assert (proc.meta.width, proc.meta.height) == (128, 72)
+    assert proc.pixels == bytes(bgra[..., [2, 1, 0]].reshape(-1))
+    fb = buf.fb.read()
+    assert fb.meta.valid == 1 and fb.meta.format == FMT_JPEG
+    assert (fb.meta.width, fb.meta.height, fb.meta.mode) == (64, 36, MODE_GRAY)
+    assert fb.meta.quality == 60  # min(cam_init 95, env cap 60)
+    assert fb.meta.seq == 1 and fb.meta.capture_ns == 123
+    decoded = cv2.imdecode(np.frombuffer(fb.pixels, dtype=np.uint8),
+                           cv2.IMREAD_UNCHANGED)
+    assert decoded.shape == (36, 64)
+    applied = buf.read_cam_config_applied()
+    assert applied[0] == buf.read_cam_config_request().req_seq
+    assert applied[1:] == (64, 36, MODE_GRAY, 95)
+    assert pp.step_once(buf) is False
+
+    # Switching CAM_INIT updates output config (color / smaller / q cap).
+    buf.write_cam_config_request(32, 18, 0, 90)
+    buf.fb.invalidate(0, 0)
+    assert pp.step_once(buf) is True
+    fb2 = buf.fb.read()
+    assert (fb2.meta.width, fb2.meta.height, fb2.meta.mode) == (32, 18, 0)
+    assert fb2.meta.quality == 60
+    decoded2 = cv2.imdecode(np.frombuffer(fb2.pixels, dtype=np.uint8),
+                            cv2.IMREAD_COLOR)
+    assert decoded2.shape == (18, 32, 3)
+    assert buf.processed.read().meta.seq == 1  # same raw frame reprocessed
+    buf.close()
+
+
+def test_encode_camera_fb_and_dropout(shm_root, sample_world, sample_vehicle):
+    rgb = np.full((24, 48, 3), 80, dtype=np.uint8)
+    jpg, w, h, mode, q = encode_camera_fb(rgb, 24, 12, MODE_GRAY, 90, 55)
+    assert (w, h, mode, q) == (24, 12, MODE_GRAY, 55)
+    img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert img.shape == (12, 24)
+    assert len(jpg) <= FB_CAPACITY
+    # Color fidelity: RGB input must decode to the right BGR colors.
+    color = np.full((16, 16, 3), (10, 200, 30), dtype=np.uint8)  # RGB
+    cjpg, *_ = encode_camera_fb(color, 16, 16, 0, 90, 100)
+    dec = cv2.imdecode(np.frombuffer(cjpg, np.uint8), cv2.IMREAD_COLOR)
+    assert dec[0, 0].tolist() == pytest.approx([30, 200, 10], abs=8)
+
+    path = str(shm_root / "drop" / "state.bin")
+    buf = StateBuffer.create(path, 32, 18, free_w=8, free_h=6)
+    env = resolve_envconfig({"camera": {"dropout_prob": 1.0}})
+    pp = PostProcessor(path, sample_world, sample_vehicle, envconfig=env)
+    buf.raw.write(FrameMeta(epoch=0, seq=1, width=32, height=18, valid=1),
+                  bytes([1, 2, 3, 255]) * (32 * 18))
+    assert pp.step_once(buf) is False
+    assert buf.processed.read().meta.valid == 0
+    assert buf.fb.read().meta.valid == 0
+    buf.close()
+
+
+def test_scene_env_imu_parser_values(tmp_path, sample_world, sample_vehicle):
+    out_bin = tmp_path / "frames_probe"
+    subprocess.run([
+        "g++", "-std=c++17", "-O2", "-Wall", "-Wextra",
+        "-I", str(ROOT / "controllers" / "common"),
+        str(ROOT / "tests" / "cpp" / "frames_probe.cpp"), "-o", str(out_bin),
+    ], check=True)
+    env = resolve_envconfig(_foggy())
+    scene = worldgen.build_scene_text(
+        sample_world, sample_vehicle, "/dev/shm/fogsim/x/state.bin",
+        envconfig=env)
+    scene_path = tmp_path / "scene.txt"
+    scene_path.write_text(scene)
+    res = subprocess.run([str(out_bin), str(scene_path)],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert "env=0.050,0.010,0.000,2025" in res.stdout
+    assert "env_scale=1.010,0.990,1.020,1.010,0.990,1.000" in res.stdout
+    assert "env_walk=0.005,0.005,0.005,0.001,0.001,0.001" in res.stdout
+

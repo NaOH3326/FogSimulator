@@ -15,8 +15,14 @@ services:
       FOGSIM_API_PORT: "31000"
       FOGSIM_START_TIMEOUT: "45"
       WEBOTS_MODE: "realtime"
+      FOGSIM_UID: "${UID:-1000}"           # keep ./data writable from the host
+      FOGSIM_GID: "${GID:-1000}"
+      FOGSIM_RENDERER: "${FOGSIM_RENDERER:-auto}"   # auto | hardware | software
+      FOGSIM_MJPEG_QUALITY: "${FOGSIM_MJPEG_QUALITY:-88}"
+      FOGSIM_ALGO_TIMEOUT_MS: "${FOGSIM_ALGO_TIMEOUT_MS:-1000}"
       # FOGSIM_PUBLIC_HOST: "192.168.1.10"   # hostname only
       # MAX_SESSIONS: "0"                    # optional soft limit (0 = unlimited)
-    shm_size: "2g"         # tmpfs for /dev/shm state.bin (~6.5MB/session)
+    shm_size: "4g"         # tmpfs for /dev/shm state.bin (~24MB/session)
     stop_grace_period: 30s
-    # devices: ["/dev/dri:/dev/dri"]   # optional iGPU GL (disable LIBGL_ALWAYS_SOFTWARE)
+    # GPU hardware rendering lives in compose.gpu.yaml:
+    #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build

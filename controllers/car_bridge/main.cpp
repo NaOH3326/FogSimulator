@@ -10,6 +10,7 @@
 #include <webots/robot.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
@@ -119,6 +120,11 @@ int main(int argc, char** argv) {
   // Fixed seed; reset does NOT reseed (DESIGN §6.4).
   std::mt19937 rng(static_cast<uint32_t>(scene.imu_seed));
   std::normal_distribution<double> gauss(0.0, 1.0);
+  // envconfig IMU disturbances use an independent generator / drift state.
+  std::mt19937 env_rng(static_cast<uint32_t>(scene.env_seed));
+  std::normal_distribution<double> env_gauss(0.0, 1.0);
+  std::uniform_real_distribution<double> env_uniform(0.0, 1.0);
+  std::array<double, 6> env_walk_bias{{0, 0, 0, 0, 0, 0}};
 
   const size_t raw_bytes = static_cast<size_t>(scene.camera_w) *
                            static_cast<size_t>(scene.camera_h) * 4;
@@ -158,6 +164,8 @@ int main(int argc, char** argv) {
       sample_ctr = 0;
       servo.reset();
       motor.reset();
+      env_walk_bias.fill(0.0);
+      env_rng.seed(static_cast<uint32_t>(scene.env_seed));
       buf.invalidate_frame(fogsim::StateBuffer::kRaw, epoch);
       buf.invalidate_imu(epoch);
       wb_motor_set_position(steer_l, 0.0);
@@ -243,15 +251,42 @@ int main(int argc, char** argv) {
           fogsim::frames::Vec3{av[0], av[1], av[2]});
       fogsim::frames::Vec3 g_raw = fogsim::frames::eun_to_contract(
           fogsim::frames::Vec3{gv[0], gv[1], gv[2]});
-      float accel_out[3] = {
-          static_cast<float>(a_raw.x + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[0]),
-          static_cast<float>(a_raw.y + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[1]),
-          static_cast<float>(a_raw.z + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[2])};
-      float gyro_out[3] = {
-          static_cast<float>(g_raw.x + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[3]),
-          static_cast<float>(g_raw.y + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[4]),
-          static_cast<float>(g_raw.z + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[5])};
-      buf.write_imu(epoch, 1, accel_out, gyro_out, rel_ns);
+      // Vehicle baseline noise + bias (contract frame).
+      double a_base[3] = {
+          a_raw.x + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[0],
+          a_raw.y + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[1],
+          a_raw.z + scene.accel_noise_sigma * gauss(rng) + scene.imu_bias[2]};
+      double g_base[3] = {
+          g_raw.x + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[3],
+          g_raw.y + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[4],
+          g_raw.z + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[5]};
+      // envconfig layer: bias random walk, scale error, extra white noise,
+      // optional sample dropout (skip publishing this sample).
+      const double sqrt_dt = std::sqrt(dt);
+      for (int i = 0; i < 6; ++i) {
+        if (scene.env_bias_walk[i] > 0.0) {
+          env_walk_bias[i] += scene.env_bias_walk[i] * env_gauss(env_rng) * sqrt_dt;
+        }
+      }
+      const bool env_drop = scene.env_imu_dropout_prob > 0.0 &&
+                            env_uniform(env_rng) < scene.env_imu_dropout_prob;
+      if (!env_drop) {
+        float accel_out[3];
+        float gyro_out[3];
+        for (int i = 0; i < 3; ++i) {
+          const double noise = (scene.env_accel_noise_extra > 0.0)
+                                   ? scene.env_accel_noise_extra * env_gauss(env_rng)
+                                   : 0.0;
+          accel_out[i] = static_cast<float>(
+              a_base[i] * scene.env_scale_error[i] + env_walk_bias[i] + noise);
+          const double gnoise = (scene.env_gyro_noise_extra > 0.0)
+                                    ? scene.env_gyro_noise_extra * env_gauss(env_rng)
+                                    : 0.0;
+          gyro_out[i] = static_cast<float>(
+              g_base[i] * scene.env_scale_error[3 + i] + env_walk_bias[3 + i] + gnoise);
+        }
+        buf.write_imu(epoch, 1, accel_out, gyro_out, rel_ns);
+      }
     }
 
     ++step_ctr;

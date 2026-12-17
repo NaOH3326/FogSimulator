@@ -11,6 +11,7 @@ import json
 import math
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import frames, worldgen
+from .envconfig import ideal_envconfig
 from .postproc import PostProcessor
 from .state import (
     CamState, StateBuffer, DEFAULT_FREE_H, DEFAULT_FREE_W, SIM_RUNNING,
@@ -86,6 +88,48 @@ def _start_xvfb(log_file, stop_check) -> tuple[subprocess.Popen, str]:
     return proc, display
 
 
+def _gpu_render_nodes() -> list[str]:
+    dri = Path("/dev/dri")
+    if not dri.is_dir():
+        return []
+    out = []
+    for node in sorted(dri.glob("renderD*")):
+        try:
+            if os.access(node, os.R_OK | os.W_OK):
+                out.append(str(node))
+        except OSError:
+            continue
+    return out
+
+
+def select_renderer(env: Optional[dict] = None) -> tuple[str, list[str], str]:
+    """Choose hardware VirtualGL/EGL rendering or software llvmpipe fallback."""
+    env = os.environ if env is None else env
+    mode = str(env.get("FOGSIM_RENDERER", "auto") or "auto").strip().lower()
+    vgl = shutil.which("vglrun")
+    nodes = _gpu_render_nodes()
+    have_hw = bool(vgl and nodes)
+    if mode in ("software", "cpu", "llvmpipe", "off", "0"):
+        return "software", [], "explicit software"
+    if mode in ("hardware", "gpu", "vgl", "egl", "on", "1"):
+        if have_hw:
+            return "hardware", [vgl, "-d", "egl"], f"explicit hardware ({nodes[0]})"
+        why = []
+        if not vgl:
+            why.append("vglrun missing")
+        if not nodes:
+            why.append("no writable /dev/dri/renderD*")
+        return "software", [], "hardware requested but " + ", ".join(why) + "; fallback"
+    if have_hw:
+        return "hardware", [vgl, "-d", "egl"], f"auto hardware ({nodes[0]})"
+    why = []
+    if not vgl:
+        why.append("vglrun missing")
+    if not nodes:
+        why.append("no writable /dev/dri/renderD*")
+    return "software", [], "auto fallback (" + ", ".join(why) + ")"
+
+
 def _find_webots() -> str:
     home = os.environ.get("WEBOTS_HOME", "/usr/local/webots")
     cand = os.path.join(home, "webots")
@@ -109,6 +153,10 @@ class WorkerSession:
         self.stop_requested = threading.Event()
         self.world: dict = {}
         self.vehicle: dict = {}
+        self.envconfig: dict = ideal_envconfig()
+        self.renderer = "software"
+        self.renderer_prefix: list[str] = []
+        self.renderer_note = ""
         self.buf: Optional[StateBuffer] = None
         self.postproc: Optional[PostProcessor] = None
         self.xvfb: Optional[subprocess.Popen] = None
@@ -171,6 +219,9 @@ class WorkerSession:
             "world": data.get("world", self.world.get("id", "")),
             "vehicle": data.get("vehicle", self.vehicle.get("id", "")),
             "state_path": self.state_path,
+            "renderer": self.renderer,
+            "renderer_note": self.renderer_note,
+            "envconfig": data.get("envconfig"),
         })
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -181,10 +232,13 @@ class WorkerSession:
         except Exception as exc:
             log(f"cannot read session snapshot: {exc}")
             return 1
+        self.envconfig = worldgen.load_session_envconfig(str(self.sid_dir))
+        self.renderer, self.renderer_prefix, self.renderer_note = select_renderer()
+        log(f"renderer={self.renderer} ({self.renderer_note})")
 
         cam = self.vehicle.get("sensors", {}).get("camera", {})
-        raw_w = int(cam.get("width", 640))
-        raw_h = int(cam.get("height", 480))
+        raw_w = int(cam.get("width", 1280))
+        raw_h = int(cam.get("height", 720))
         try:
             self.buf = StateBuffer.create(
                 self.state_path, raw_w, raw_h, raw_w, raw_h,
@@ -203,7 +257,8 @@ class WorkerSession:
         try:
             paths = worldgen.generate_worldgen(
                 str(self.sid_dir), self.state_path, self.world, self.vehicle,
-                track_image_path=str(self.sid_dir / "track.png"))
+                track_image_path=str(self.sid_dir / "track.png"),
+                envconfig=self.envconfig)
             scene_path = paths["scene_path"]
             log(f"worldgen ok: {paths['wbt_path']} state={self.state_path}")
         except Exception as exc:
@@ -216,7 +271,8 @@ class WorkerSession:
             self.cleanup_children()
             return 0
 
-        self.postproc = PostProcessor(self.state_path, self.world, self.vehicle)
+        self.postproc = PostProcessor(self.state_path, self.world, self.vehicle,
+                                      envconfig=self.envconfig)
         self.postproc.start()
 
         webots_bin = _find_webots()
@@ -236,22 +292,36 @@ class WorkerSession:
                 self.cleanup_children()
                 return 0
 
-            env = os.environ.copy()
-            env["DISPLAY"] = f":{display}"
-            env["WEBOTS_HOME"] = webots_home
-            env["WEBOTS_MODE"] = self.mode
-            env["FOGSIM_SID"] = self.sid
-            env["FOGSIM_SCENE"] = scene_path
-            env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+            env_base = os.environ.copy()
+            env_base["DISPLAY"] = f":{display}"
+            env_base["WEBOTS_HOME"] = webots_home
+            env_base["WEBOTS_MODE"] = self.mode
+            env_base["FOGSIM_SID"] = self.sid
+            env_base["FOGSIM_SCENE"] = scene_path
             wbt_rel = os.path.join("worlds", "world.wbt")
-            cmd = [webots_bin, "--batch", f"--mode={self.mode}",
-                   "--stdout", "--stderr", wbt_rel]
-            self.webots = subprocess.Popen(
-                cmd, cwd=str(self.sid_dir), env=env,
-                stdout=self.webots_log, stderr=subprocess.STDOUT)
+
+            def launch_webots(renderer: str, prefix: list[str]):
+                env = env_base.copy()
+                if renderer == "hardware":
+                    env.pop("LIBGL_ALWAYS_SOFTWARE", None)
+                else:
+                    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                cmd = [webots_bin, "--batch", f"--mode={self.mode}",
+                       "--stdout", "--stderr", wbt_rel]
+                if prefix:
+                    cmd = list(prefix) + cmd
+                proc = subprocess.Popen(
+                    cmd, cwd=str(self.sid_dir), env=env,
+                    stdout=self.webots_log, stderr=subprocess.STDOUT)
+                log(f"webots started pid={proc.pid} mode={self.mode} "
+                    f"renderer={renderer} cmd={' '.join(cmd[:3])}")
+                return proc
+
+            self.webots = launch_webots(self.renderer, self.renderer_prefix)
+            webots_started_at = time.monotonic()
+            runtime_fallback = False
             self.buf.set_ready(worker=True)
             self.buf.set_worker_heartbeat(time.time_ns())
-            log(f"webots started pid={self.webots.pid} mode={self.mode}")
         except Exception as exc:
             log(f"failed to start simulation: {exc}")
             self.cleanup_children()
@@ -276,6 +346,18 @@ class WorkerSession:
                 if self.should_stop():
                     log("webots exited during stop")
                     break
+                if (self.renderer == "hardware" and not runtime_fallback
+                        and time.monotonic() - webots_started_at < 8.0):
+                    log(f"hardware webots exited early rc={rc}; "
+                        "falling back to software renderer")
+                    self.renderer = "software"
+                    self.renderer_prefix = []
+                    self.renderer_note = "runtime fallback after hardware failure"
+                    self.write_session_json()
+                    self.webots = launch_webots("software", [])
+                    webots_started_at = time.monotonic()
+                    runtime_fallback = True
+                    continue
                 log(f"webots exited unexpectedly rc={rc}")
                 self.cleanup_children()
                 return 1

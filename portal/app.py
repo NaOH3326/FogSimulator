@@ -7,6 +7,8 @@ import html
 import json
 import math
 import os
+import threading
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -27,12 +29,56 @@ from .sessions import (
     InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
     SessionNotFound,
 )
+from .envconfigs import list_envconfigs, upload_envconfig
 from .validation import ValidationError, valid_name
 from .vehicles import list_vehicles, upload_vehicle
 from .worlds import list_worlds, upload_world
+from worker.envconfig import resolve_envconfig
+from worker.state import FMT_JPEG
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(HERE / "templates"))
+
+_MJPEG_CACHE: "OrderedDict[Tuple[Any, ...], bytes]" = OrderedDict()
+_MJPEG_LOCK = threading.Lock()
+_MJPEG_CACHE_MAX = 128
+
+
+def mjpeg_quality() -> int:
+    try:
+        return max(1, min(100, int(os.environ.get("FOGSIM_MJPEG_QUALITY", "88"))))
+    except Exception:
+        return 88
+
+
+def algo_timeout_ms() -> int:
+    try:
+        return max(50, int(os.environ.get("FOGSIM_ALGO_TIMEOUT_MS", "1000")))
+    except Exception:
+        return 1000
+
+
+async def encode_jpeg_cached(sid: str, view: str, epoch: int, seq: int,
+                             quality: int, arr: np.ndarray) -> Optional[bytes]:
+    """Encode an RGB slot image as JPEG (OpenCV expects BGR input)."""
+    key = (sid, view, int(epoch), int(seq), int(quality))
+    with _MJPEG_LOCK:
+        hit = _MJPEG_CACHE.get(key)
+        if hit is not None:
+            _MJPEG_CACHE.move_to_end(key)
+            return hit
+    bgr = np.ascontiguousarray(arr[..., ::-1])
+    ok, enc = await asyncio.to_thread(
+        cv2.imencode, ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        return None
+    jpg = enc.tobytes()
+    with _MJPEG_LOCK:
+        _MJPEG_CACHE[key] = jpg
+        _MJPEG_CACHE.move_to_end(key)
+        while len(_MJPEG_CACHE) > _MJPEG_CACHE_MAX:
+            _MJPEG_CACHE.popitem(last=False)
+    return jpg
 
 
 def host_only(host_header: str) -> str:
@@ -106,6 +152,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             context={**base_ctx(request), "sessions": manager.list_sessions(),
                      "worlds": list_worlds(manager.worlds_dir),
                      "vehicles": list_vehicles(manager.vehicles_dir),
+                     "envconfigs": list_envconfigs(manager.envconfigs_dir),
                      "error": error}, status_code=status)
 
     @app.get("/login", response_class=HTMLResponse)
@@ -142,8 +189,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         token = str(form.get("token", "")).strip()
         world_name = str(form.get("world", "")).strip()
         vehicle_name = str(form.get("vehicle", "")).strip()
+        envconfig_name = str(form.get("envconfig", "")).strip() or None
         try:
-            row, existing = manager.create_session(token, world_name, vehicle_name)
+            row, existing = manager.create_session(
+                token, world_name, vehicle_name, envconfig_name)
         except SessionLimitExceeded as exc:
             return render_index(request, str(exc), 409)
         except ValidationError as exc:
@@ -189,10 +238,33 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                     seq = -1
         except Exception:
             pass
+        renderer = ""
+        cfg_info = ""
+        try:
+            info_path = manager.session_dir(row["id"]) / "session.json"
+            if info_path.is_file():
+                info = json.loads(info_path.read_text(encoding="utf-8"))
+                renderer = str(info.get("renderer") or "")
+        except Exception:
+            renderer = ""
+        try:
+            buf2 = manager._open_buffer(row["id"])
+            if buf2 is not None:
+                cfg = buf2.read_cam_config_request()
+                cfg_info = (f"{cfg.width}x{cfg.height} "
+                            f"{'gray' if cfg.mode else 'color'} q{cfg.quality}")
+        except Exception:
+            cfg_info = ""
         msg = html.escape(row.get("message") or "")
+        extra = ""
+        if renderer:
+            extra += f" | renderer: {html.escape(renderer)}"
+        if cfg_info:
+            extra += f" | cam: {html.escape(cfg_info)}"
         frag = (f"<div class='status'><b>status:</b> {html.escape(row['status'])} | "
                 f"sim_state: {sim_state} | sim_time: {sim_time_ns / 1e9:.2f}s | "
-                f"frame_seq: {seq}" + (f" | error: {msg}" if msg else "") + "</div>")
+                f"frame_seq: {seq}" + extra +
+                (f" | error: {msg}" if msg else "") + "</div>")
         return HTMLResponse(frag)
 
     async def command_route(request: Request, token: str, action: str):
@@ -208,6 +280,9 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                 manager.pause_token(token, False)
             elif action == "reset":
                 manager.reset_token(token)
+                gw = getattr(app.state, "gateway", None)
+                if gw is not None:
+                    gw.note_session_reset(token)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except InvalidSessionState as exc:
@@ -229,6 +304,47 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     @app.post("/s/{token}/stop")
     async def session_stop(request: Request, token: str):
         return await command_route(request, token, "stop")
+
+    @app.post("/sessions/clear-finished")
+    async def sessions_clear_finished(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        manager.delete_finished()
+        return RedirectResponse("/", status_code=303)
+
+    async def _delete_session_row(request: Request, sid: str, token: Optional[str] = None):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        stop_active = str(form.get("stop", "")) in ("1", "true", "yes", "on")
+        try:
+            if sid:
+                row = manager.get_by_sid(sid)
+                if row is None:
+                    raise SessionNotFound("session not found")
+                if row["status"] in ("starting", "running", "paused", "stopping"):
+                    if not stop_active:
+                        raise InvalidSessionState(
+                            f"session is {row['status']}; confirm stop & delete")
+                    await manager.stop_sid(sid)
+                manager.delete_session(sid)
+            else:
+                await manager.delete_by_token(str(token), stop_active=stop_active)
+        except SessionNotFound:
+            return HTMLResponse("session not found", status_code=404)
+        except InvalidSessionState as exc:
+            return HTMLResponse(str(exc), status_code=409)
+        except SessionError as exc:
+            return HTMLResponse(str(exc), status_code=500)
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/sessions/{sid}/delete")
+    async def session_delete(request: Request, sid: str):
+        return await _delete_session_row(request, sid)
+
+    @app.post("/s/{token}/delete")
+    async def session_delete_by_token(request: Request, token: str):
+        return await _delete_session_row(request, "", token=token)
 
     @app.post("/s/{token}/view")
     async def session_view(request: Request, token: str):
@@ -263,10 +379,20 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         row = manager.get_active_by_token(token)
         if row is None:
             return JSONResponse({"error": "no active session"}, status_code=404)
+        info = {}
+        try:
+            p = manager.session_dir(row["id"]) / "session.json"
+            if p.is_file():
+                info = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            info = {}
         return JSONResponse({
             "host": public_host(request), "api_port": manager.api_port,
             "token": token, "world": row.get("world"),
-            "vehicle": row.get("vehicle"), "status": row.get("status")})
+            "vehicle": row.get("vehicle"), "status": row.get("status"),
+            "envconfig": row.get("envconfig"),
+            "renderer": info.get("renderer"),
+            "renderer_note": info.get("renderer_note")})
 
     @app.get("/s/{token}/logs/{name}")
     async def session_log(request: Request, token: str, name: str):
@@ -283,6 +409,16 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         return FileResponse(str(path), media_type="text/plain", filename=name)
 
     # -- MJPEG ------------------------------------------------------------
+    def _session_env_quality_cap(sid: str) -> int:
+        try:
+            p = manager.session_dir(sid) / "envconfig.json"
+            if p.is_file():
+                env = resolve_envconfig(json.loads(p.read_text(encoding="utf-8")))
+                return int(env["camera"]["jpeg_quality_cap"])
+        except Exception:
+            pass
+        return 100
+
     async def mjpeg_generator(request: Request, token: str, slot_name: str):
         row = manager.get_active_by_token(token)
         if row is None:
@@ -290,6 +426,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         buf = None
         last_key: Optional[Tuple[int, int]] = None
         boundary = "frame"
+        base_q = mjpeg_quality()
+        quality = base_q
+        if slot_name == "cam":
+            quality = max(1, min(base_q, _session_env_quality_cap(row["id"])))
         while True:
             if await request.is_disconnected():
                 break
@@ -316,15 +456,94 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             if len(frame.pixels) != int(m.width) * int(m.height) * 3:
                 continue
             arr = np.frombuffer(frame.pixels, dtype=np.uint8).reshape(m.height, m.width, 3)
-            ok, enc = await asyncio.to_thread(cv2.imencode, ".jpg", arr,
-                                              [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-            if not ok:
+            jpg = await encode_jpeg_cached(row["id"], slot_name, m.epoch, m.seq,
+                                           quality, arr)
+            if not jpg:
                 continue
-            jpg = enc.tobytes()
             chunk = (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
                      f"Content-Length: {len(jpg)}\r\n\r\n").encode("ascii") + jpg + b"\r\n"
             yield chunk
             await asyncio.sleep(0.01)
+
+    async def user_mjpeg_generator(request: Request, token: str):
+        """Passthrough stream of lower-controller PUT_PROC JPEGs (no re-encode)."""
+        row = manager.get_active_by_token(token)
+        if row is None:
+            return
+        buf = None
+        last_key: Optional[Tuple[int, int]] = None
+        boundary = "frame"
+        while True:
+            if await request.is_disconnected():
+                break
+            if buf is None:
+                try:
+                    buf = manager._open_buffer(row["id"])
+                except Exception:
+                    buf = None
+                if buf is None:
+                    await asyncio.sleep(0.05)
+                    continue
+            try:
+                frame = buf.user.read()
+            except Exception:
+                await asyncio.sleep(0.02)
+                continue
+            m = frame.meta
+            key = (int(m.epoch), int(m.seq))
+            if (not m.valid or m.format != FMT_JPEG or not frame.pixels
+                    or len(frame.pixels) != int(m.bytes) or key == last_key):
+                await asyncio.sleep(0.02)
+                continue
+            last_key = key
+            jpg = frame.pixels
+            chunk = (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
+                     f"Content-Length: {len(jpg)}\r\n\r\n").encode("ascii") + jpg + b"\r\n"
+            yield chunk
+            await asyncio.sleep(0.01)
+
+    @app.get("/s/{token}/user.mjpg")
+    async def user_stream(request: Request, token: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        return StreamingResponse(
+            user_mjpeg_generator(request, token),
+            media_type="multipart/x-mixed-replace; boundary=frame")
+
+    @app.get("/s/{token}/user/state")
+    async def user_state(request: Request, token: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        row = manager.get_active_by_token(token)
+        if row is None:
+            return JSONResponse({"error": "no active session"}, status_code=404)
+        timeout_ms = algo_timeout_ms()
+        gw = getattr(app.state, "gateway", None)
+        if gw is not None:
+            stats = gw.algo_stats(token, timeout_ms)
+        else:
+            stats = {"has_signal": False, "connected": False, "age_ms": None,
+                     "timeout_ms": timeout_ms, "fps": 0.0}
+        frame_valid = False
+        seq = width = height = mode = quality = 0
+        try:
+            buf = manager._open_buffer(row["id"])
+            if buf is not None:
+                fr = buf.user.read()
+                m = fr.meta
+                if (m.valid and m.format == FMT_JPEG and fr.pixels
+                        and len(fr.pixels) == int(m.bytes)):
+                    frame_valid = True
+                    seq, width, height = int(m.seq), int(m.width), int(m.height)
+                    mode, quality = int(m.mode), int(m.quality)
+        except Exception:
+            pass
+        return JSONResponse({
+            **stats,
+            "has_signal": bool(stats.get("has_signal") and frame_valid),
+            "seq": seq, "width": width, "height": height,
+            "mode": mode, "quality": quality,
+            "timeout_ms": timeout_ms})
 
     @app.get("/s/{token}/cam.mjpg")
     async def cam_stream(request: Request, token: str):
@@ -341,6 +560,39 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         return StreamingResponse(
             mjpeg_generator(request, token, "free"),
             media_type="multipart/x-mixed-replace; boundary=frame")
+
+    # -- envconfigs -------------------------------------------------------
+    def render_envconfigs(request: Request, error: Optional[str] = None, status: int = 200):
+        return TEMPLATES.TemplateResponse(
+            request=request, name="envconfigs.html",
+            context={**base_ctx(request),
+                     "envconfigs": list_envconfigs(manager.envconfigs_dir),
+                     "error": error}, status_code=status)
+
+    @app.get("/envconfigs", response_class=HTMLResponse)
+    async def envconfigs_page(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        return render_envconfigs(request)
+
+    @app.post("/envconfigs/upload")
+    async def envconfigs_upload(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        name = str(form.get("name", "")).strip()
+        overwrite = bool(form.get("overwrite"))
+        ef = form.get("envconfig_json")
+        if ef is None:
+            return render_envconfigs(request, "envconfig.json is required", 400)
+        try:
+            data = await ef.read()
+            upload_envconfig(manager.envconfigs_dir, name, data, overwrite=overwrite)
+        except ValidationError as exc:
+            return render_envconfigs(request, str(exc), 400)
+        except Exception as exc:
+            return render_envconfigs(request, f"upload failed: {exc}", 500)
+        return RedirectResponse("/envconfigs", status_code=303)
 
     # -- worlds / vehicles ------------------------------------------------
     def render_worlds(request: Request, error: Optional[str] = None, status: int = 200):
