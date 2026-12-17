@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · Vehicles</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <b>FogSim</b>
+  <a href="/">Sessions</a>
+  <a href="/worlds">Worlds</a>
+  <a href="/vehicles">Vehicles</a>
+  <span class="spacer"></span>
+  <span class="credit">designed by <strong>钠的水溶液</strong></span>
+</header>
+<main>
+  <h1>Vehicles</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <table>
+    <tr><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    {% for v in vehicles %}
+    <tr>
+      <td>{{ v.name }}</td>
+      <td>{% if v.valid %}OK{% else %}<span class="error">{{ v.errors | join('; ') }}</span>{% endif %}</td>
+      <td>{% if v.summary %}{{ v.summary.camera }}, mass={{ v.summary.mass_kg }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <h2>Upload Vehicle</h2>
+  <form method="post" action="/vehicles/upload" enctype="multipart/form-data" class="form-col">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+    <label>vehicle.json <input type="file" name="vehicle_json" accept=".json" required></label>
+    <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
+    <button type="submit">Upload</button>
+  </form>
+</main>
+<footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

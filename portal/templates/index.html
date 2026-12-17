@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · Sessions</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body>
+<header>
+  <b>FogSim</b>
+  <a href="/">Sessions</a>
+  <a href="/worlds">Worlds</a>
+  <a href="/vehicles">Vehicles</a>
+  <span class="spacer"></span>
+  <span class="credit">designed by <strong>钠的水溶液</strong></span>
+  <span>API: {{ api_host }}:{{ api_port }}</span>
+  <form method="post" action="/logout" class="inline"><button>Logout</button></form>
+</header>
+<main>
+  <h1>Start Session</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/sessions/new" class="form-row">
+    <label>World
+      <select name="world" required>
+        {% for w in worlds %}<option value="{{ w.name }}">{{ w.name }}{% if not w.valid %} (invalid){% endif %}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Vehicle
+      <select name="vehicle" required>
+        {% for v in vehicles %}<option value="{{ v.name }}">{{ v.name }}{% if not v.valid %} (invalid){% endif %}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Token <input name="token" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+    <button type="submit">Start</button>
+  </form>
+
+  <h2>Sessions</h2>
+  <div id="session-list"
+       hx-get="/" hx-trigger="every 2s" hx-select="#session-list" hx-swap="outerHTML">
+    <table>
+      <tr><th>Token</th><th>World</th><th>Vehicle</th><th>Status</th><th>Created</th><th>API</th></tr>
+      {% for s in sessions %}
+      <tr>
+        <td>{% if s.status not in ('stopped', 'failed') %}<a href="/s/{{ s.token }}">{{ s.token }}</a>{% else %}{{ s.token }}{% endif %}</td>
+        <td>{{ s.world }}</td>
+        <td>{{ s.vehicle }}</td>
+        <td>{{ s.status }}{% if s.message %}<div class="error">{{ s.message }}</div>{% endif %}</td>
+        <td>{{ s.created_at }}</td>
+        <td>{{ api_host }}:{{ api_port }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+</main>
+<footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

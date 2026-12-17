@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · Worlds</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <b>FogSim</b>
+  <a href="/">Sessions</a>
+  <a href="/worlds">Worlds</a>
+  <a href="/vehicles">Vehicles</a>
+  <span class="spacer"></span>
+  <span class="credit">designed by <strong>钠的水溶液</strong></span>
+</header>
+<main>
+  <h1>Worlds</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <table>
+    <tr><th>Thumb</th><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    {% for w in worlds %}
+    <tr>
+      <td>{% if w.valid %}<img class="thumb" src="/worlds/{{ w.name }}/track.png" alt="track">{% endif %}</td>
+      <td>{{ w.name }}</td>
+      <td>{% if w.valid %}OK{% else %}<span class="error">{{ w.errors | join('; ') }}</span>{% endif %}</td>
+      <td>{% if w.summary %}{{ w.summary.width_m }}x{{ w.summary.height_m }}m, obstacles={{ w.summary.obstacles }}, fog={{ w.summary.fog_polygons }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <h2>Upload World</h2>
+  <form method="post" action="/worlds/upload" enctype="multipart/form-data" class="form-col">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+    <label>world.json <input type="file" name="world_json" accept=".json" required></label>
+    <label>track.png <input type="file" name="track_png" accept="image/png" required></label>
+    <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
+    <button type="submit">Upload</button>
+  </form>
+</main>
+<footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

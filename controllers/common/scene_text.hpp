@@ -1,0 +1,166 @@
+// Minimal flat "scene.txt" parser shared by C++ controllers.
+// Format is emitted by worker/worldgen.py and must stay in sync with it.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fogsim {
+
+struct SceneConfig {
+  std::string state_path;
+  double start_x = 0.5, start_y = 2.0, start_yaw = 0.0;
+  double width_m = 6.0, height_m = 4.0;
+
+  std::vector<std::pair<double, double>> servo_calib;  // (servo_deg, wheel_rad)
+  double servo_tau = 0.08;
+  double servo_max_rate_deg_s = 300.0;
+  double servo_deadband_deg = 1.0;
+  double servo_latency_s = 0.0;
+
+  double motor_tau = 0.15;
+  double motor_max_accel_mps2 = 2.0;
+  double motor_max_speed_mps = 3.0;
+  double wheel_radius_m = 0.05;
+  double wheel_width_m = 0.03;
+  double steering_limit_rad = 0.5;
+
+  int camera_w = 640;
+  int camera_h = 480;
+  double camera_fov_deg = 60.0;
+  int camera_sample_steps = 3;
+  double camera_mount_x = 0.12;
+  double camera_mount_y = 0.0;
+  double camera_mount_z = 0.16;
+  double camera_mount_pitch_deg = 0.0;
+
+  int freecam_w = 640;
+  int freecam_h = 360;
+  int freecam_sample_steps = 3;
+
+  double accel_noise_sigma = 0.02;
+  double gyro_noise_sigma = 0.005;
+  std::array<double, 6> imu_bias{{0, 0, 0, 0, 0, 0}};
+  uint64_t imu_seed = 12345;
+};
+
+inline std::string trim_line(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+  return s.substr(a, b - a);
+}
+
+inline std::vector<std::string> split_ws(const std::string& s) {
+  std::vector<std::string> out;
+  std::istringstream is(s);
+  std::string tok;
+  while (is >> tok) out.push_back(tok);
+  return out;
+}
+
+inline double tok_d(const std::vector<std::string>& toks, size_t i) {
+  if (i >= toks.size()) throw std::runtime_error("scene.txt: missing number");
+  return std::stod(toks[i]);
+}
+inline int tok_i(const std::vector<std::string>& toks, size_t i) {
+  if (i >= toks.size()) throw std::runtime_error("scene.txt: missing int");
+  return std::stoi(toks[i]);
+}
+inline uint64_t tok_u64(const std::vector<std::string>& toks, size_t i) {
+  if (i >= toks.size()) throw std::runtime_error("scene.txt: missing uint");
+  return std::stoull(toks[i]);
+}
+
+inline void parse_kv_doubles(const std::vector<std::string>& toks, size_t start,
+                             const std::string& key, double& out) {
+  for (size_t i = start; i + 1 < toks.size(); i += 2) {
+    if (toks[i] == key) {
+      out = std::stod(toks[i + 1]);
+      return;
+    }
+  }
+}
+
+inline SceneConfig parse_scene(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) throw std::runtime_error("cannot open scene.txt: " + path);
+  SceneConfig cfg;
+  bool seen_state = false;
+  std::string raw;
+  while (std::getline(in, raw)) {
+    size_t hash = raw.find('#');
+    if (hash != std::string::npos) raw.resize(hash);
+    std::string line = trim_line(raw);
+    if (line.empty()) continue;
+    std::string normalized = line;
+    for (char& c : normalized) {
+      if (c == '|') c = ' ';
+    }
+    auto t = split_ws(normalized);
+    if (t.empty()) continue;
+    const std::string& key = t[0];
+    if (key == "state_path") {
+      if (t.size() < 2) throw std::runtime_error("scene.txt: bad state_path");
+      cfg.state_path = t[1];
+      seen_state = true;
+    } else if (key == "start") {
+      cfg.start_x = tok_d(t, 1);
+      cfg.start_y = tok_d(t, 2);
+      cfg.start_yaw = tok_d(t, 3);
+    } else if (key == "size") {
+      cfg.width_m = tok_d(t, 1);
+      cfg.height_m = tok_d(t, 2);
+    } else if (key == "servo_calib") {
+      int n = tok_i(t, 1);
+      cfg.servo_calib.clear();
+      for (int i = 0; i < n; ++i) {
+        cfg.servo_calib.emplace_back(tok_d(t, 2 + 2 * i), tok_d(t, 3 + 2 * i));
+      }
+    } else if (key == "servo") {
+      parse_kv_doubles(t, 1, "tau", cfg.servo_tau);
+      parse_kv_doubles(t, 1, "max_rate", cfg.servo_max_rate_deg_s);
+      parse_kv_doubles(t, 1, "deadband", cfg.servo_deadband_deg);
+      parse_kv_doubles(t, 1, "latency", cfg.servo_latency_s);
+    } else if (key == "motor") {
+      parse_kv_doubles(t, 1, "tau", cfg.motor_tau);
+      parse_kv_doubles(t, 1, "max_accel", cfg.motor_max_accel_mps2);
+      parse_kv_doubles(t, 1, "max_speed", cfg.motor_max_speed_mps);
+      parse_kv_doubles(t, 1, "wheel_radius", cfg.wheel_radius_m);
+      parse_kv_doubles(t, 1, "wheel_width", cfg.wheel_width_m);
+      parse_kv_doubles(t, 1, "steering_limit", cfg.steering_limit_rad);
+    } else if (key == "camera") {
+      cfg.camera_w = tok_i(t, 1);
+      cfg.camera_h = tok_i(t, 2);
+      cfg.camera_fov_deg = tok_d(t, 3);
+      cfg.camera_sample_steps = tok_i(t, 4);
+    } else if (key == "camera_mount") {
+      cfg.camera_mount_x = tok_d(t, 1);
+      cfg.camera_mount_y = tok_d(t, 2);
+      cfg.camera_mount_z = tok_d(t, 3);
+      cfg.camera_mount_pitch_deg = tok_d(t, 4);
+    } else if (key == "freecam") {
+      cfg.freecam_w = tok_i(t, 1);
+      cfg.freecam_h = tok_i(t, 2);
+      cfg.freecam_sample_steps = tok_i(t, 3);
+    } else if (key == "imu_noise") {
+      cfg.accel_noise_sigma = tok_d(t, 1);
+      cfg.gyro_noise_sigma = tok_d(t, 2);
+      for (size_t i = 0; i < 6; ++i) cfg.imu_bias[i] = tok_d(t, 3 + i);
+    } else if (key == "imu_seed") {
+      cfg.imu_seed = tok_u64(t, 1);
+    }
+    // fogpoly / obstacle / osd are consumed by worker postproc, ignored here.
+  }
+  if (!seen_state) throw std::runtime_error("scene.txt: missing state_path");
+  return cfg;
+}
+
+}  // namespace fogsim

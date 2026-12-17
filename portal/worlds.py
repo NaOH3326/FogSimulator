@@ -1,0 +1,345 @@
+"""World validation, storage and atomic upload."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import cv2
+import numpy as np
+
+from .validation import (
+    ValidationError, check_finite, check_positive, is_finite, raise_if, valid_name,
+)
+
+MAX_FIELD_M = 200.0
+MAX_OBSTACLES = 200
+MAX_FOG_POLYS = 64
+MAX_FOG_VERTICES = 256
+MAX_TRACK_DIM = 4096
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _point_in_obstacle(ob: Dict[str, Any], x: float, y: float) -> bool:
+    ox, oy = float(ob["x"]), float(ob["y"])
+    if ob.get("type") == "barrel":
+        r = float(ob["diameter_m"]) / 2.0
+        return (x - ox) ** 2 + (y - oy) ** 2 <= r * r + 1e-12
+    if ob.get("type") == "box":
+        sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
+        yaw = float(ob.get("yaw_rad", 0.0))
+        c, s = math.cos(-yaw), math.sin(-yaw)
+        lx = c * (x - ox) - s * (y - oy)
+        ly = s * (x - ox) + c * (y - oy)
+        return abs(lx) <= sx / 2.0 + 1e-12 and abs(ly) <= sy / 2.0 + 1e-12
+    return False
+
+
+def _obstacle_footprint_inside(ob: Dict[str, Any], W: float, H: float) -> bool:
+    x, y = float(ob["x"]), float(ob["y"])
+    if ob.get("type") == "barrel":
+        r = float(ob["diameter_m"]) / 2.0
+        return x - r >= -1e-9 and x + r <= W + 1e-9 and y - r >= -1e-9 and y + r <= H + 1e-9
+    sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
+    yaw = float(ob.get("yaw_rad", 0.0))
+    c, s = math.cos(yaw), math.sin(yaw)
+    for lx in (-sx / 2.0, sx / 2.0):
+        for ly in (-sy / 2.0, sy / 2.0):
+            px = x + c * lx - s * ly
+            py = y + s * lx + c * ly
+            if px < -1e-9 or px > W + 1e-9 or py < -1e-9 or py > H + 1e-9:
+                return False
+    return True
+
+
+def _convex_polygon(poly: Any) -> bool:
+    if not isinstance(poly, list) or len(poly) < 3:
+        return False
+    pts = []
+    for pt in poly:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            return False
+        if not is_finite(pt[0]) or not is_finite(pt[1]):
+            return False
+        pts.append((float(pt[0]), float(pt[1])))
+    sign = 0
+    area2 = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        area2 += x1 * y2 - x2 * y1
+        x3, y3 = pts[(i + 2) % n]
+        cross = (x2 - x1) * (y3 - y2) - (y2 - y1) * (x3 - x2)
+        if abs(cross) <= 1e-12:
+            continue
+        sgn = 1 if cross > 0 else -1
+        if sign == 0:
+            sign = sgn
+        elif sgn != sign:
+            return False
+    return abs(area2) > 1e-9 and sign != 0
+
+
+def validate_world_data(world: Any, name: Optional[str] = None,
+                        directory: Optional[Path] = None) -> None:
+    errors: List[str] = []
+    if not isinstance(world, dict):
+        raise ValidationError(["world.json must be a JSON object"])
+    if world.get("schema_version") != 1:
+        errors.append("schema_version must be 1")
+    wid = world.get("id")
+    if not valid_name(wid):
+        errors.append("id must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    elif name is not None and wid != name:
+        errors.append("id must equal world name")
+    track = world.get("track")
+    if not isinstance(track, dict):
+        errors.append("track must be an object")
+        raise_if(errors)
+    if track.get("image") != "track.png":
+        errors.append("track.image must be 'track.png'")
+    W, H = track.get("width_m"), track.get("height_m")
+    check_positive(errors, W, "track.width_m")
+    check_positive(errors, H, "track.height_m")
+    if is_finite(W) and float(W) > MAX_FIELD_M:
+        errors.append(f"track.width_m must be <= {MAX_FIELD_M}")
+    if is_finite(H) and float(H) > MAX_FIELD_M:
+        errors.append(f"track.height_m must be <= {MAX_FIELD_M}")
+    Wf = float(W) if is_finite(W) else 0.0
+    Hf = float(H) if is_finite(H) else 0.0
+    start = track.get("start")
+    if not isinstance(start, dict):
+        errors.append("track.start must be an object")
+        sx = sy = 0.0
+    else:
+        for k in ("x", "y", "yaw_rad"):
+            check_finite(errors, start.get(k), f"track.start.{k}")
+        sx = float(start["x"]) if is_finite(start.get("x")) else 0.0
+        sy = float(start["y"]) if is_finite(start.get("y")) else 0.0
+        if is_finite(start.get("x")) and is_finite(start.get("y")):
+            if not (0 <= sx <= Wf and 0 <= sy <= Hf):
+                errors.append("track.start must be inside the field")
+    finish = track.get("finish")
+    if finish is not None:
+        if not isinstance(finish, dict):
+            errors.append("track.finish must be an object")
+        else:
+            for k in ("x", "y", "radius_m"):
+                if k in finish:
+                    check_finite(errors, finish.get(k), f"track.finish.{k}")
+            if "x" in finish and "y" in finish and is_finite(finish["x"]) and is_finite(finish["y"]):
+                if not (0 <= float(finish["x"]) <= Wf and 0 <= float(finish["y"]) <= Hf):
+                    errors.append("track.finish must be inside the field")
+
+    polys = track.get("fog_polygons", []) or []
+    if not isinstance(polys, list):
+        errors.append("track.fog_polygons must be a list")
+        polys = []
+    if len(polys) > MAX_FOG_POLYS:
+        errors.append(f"too many fog polygons (max {MAX_FOG_POLYS})")
+    for i, poly in enumerate(polys):
+        if isinstance(poly, list) and len(poly) > MAX_FOG_VERTICES:
+            errors.append(f"fog_polygons[{i}] has too many vertices (max {MAX_FOG_VERTICES})")
+        if not _convex_polygon(poly):
+            errors.append(f"fog_polygons[{i}] must be a convex polygon with >= 3 points")
+
+    obstacles = world.get("obstacles", []) or []
+    if not isinstance(obstacles, list):
+        errors.append("obstacles must be a list")
+        obstacles = []
+    if len(obstacles) > MAX_OBSTACLES:
+        errors.append(f"too many obstacles (max {MAX_OBSTACLES})")
+    for i, ob in enumerate(obstacles):
+        if not isinstance(ob, dict):
+            errors.append(f"obstacles[{i}] must be an object")
+            continue
+        otype = ob.get("type")
+        check_finite(errors, ob.get("x"), f"obstacles[{i}].x")
+        check_finite(errors, ob.get("y"), f"obstacles[{i}].y")
+        if otype == "barrel":
+            check_positive(errors, ob.get("diameter_m"), f"obstacles[{i}].diameter_m")
+            check_positive(errors, ob.get("height_m"), f"obstacles[{i}].height_m")
+        elif otype == "box":
+            size = ob.get("size_m")
+            if not (isinstance(size, list) and len(size) == 3):
+                errors.append(f"obstacles[{i}].size_m must be [x, y, z]")
+            else:
+                for j in range(3):
+                    check_positive(errors, size[j], f"obstacles[{i}].size_m[{j}]")
+            check_finite(errors, ob.get("yaw_rad", 0.0), f"obstacles[{i}].yaw_rad")
+        else:
+            errors.append(f"obstacles[{i}].type must be 'barrel' or 'box'")
+            continue
+        if (is_finite(ob.get("x")) and is_finite(ob.get("y")) and Wf > 0 and Hf > 0
+                and not any(e.startswith(f"obstacles[{i}].") for e in errors)):
+            if not _obstacle_footprint_inside(ob, Wf, Hf):
+                errors.append(f"obstacles[{i}] must be fully inside the field")
+            if _point_in_obstacle(ob, sx, sy):
+                errors.append("track.start must not overlap obstacles")
+
+    if directory is not None:
+        img_path = Path(directory) / "track.png"
+        if not img_path.is_file():
+            errors.append("track.png is missing")
+        else:
+            img = cv2.imread(str(img_path), cv2.IMREAD_UNCHANGED)
+            if img is None:
+                errors.append("track.png is not a readable image")
+            else:
+                ih, iw = img.shape[:2]
+                if not (1 <= iw <= MAX_TRACK_DIM and 1 <= ih <= MAX_TRACK_DIM):
+                    errors.append(f"track.png dimensions must be within 1..{MAX_TRACK_DIM}")
+    raise_if(errors)
+
+
+def validate_world_dir(directory: Path) -> Dict[str, Any]:
+    directory = Path(directory)
+    json_path = directory / "world.json"
+    if not json_path.is_file():
+        raise ValidationError(["world.json is missing"])
+    try:
+        world = json.loads(json_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValidationError([f"world.json is not valid JSON: {exc}"])
+    validate_world_data(world, name=directory.name, directory=directory)
+    return world
+
+
+def upload_world(data_dir: Path, name: str, world_bytes: bytes, track_png_bytes: bytes,
+                 overwrite: bool = False) -> Path:
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    if len(world_bytes) > MAX_UPLOAD_BYTES or len(track_png_bytes) > MAX_UPLOAD_BYTES:
+        raise ValidationError(["uploaded file exceeds 10MiB limit"])
+    try:
+        world = json.loads(world_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ValidationError([f"world.json is not valid JSON: {exc}"])
+    validate_world_data(world, name=name)
+    img = cv2.imdecode(np.frombuffer(track_png_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise ValidationError(["track.png is not a readable image"])
+    ih, iw = img.shape[:2]
+    if not (1 <= iw <= MAX_TRACK_DIM and 1 <= ih <= MAX_TRACK_DIM):
+        raise ValidationError([f"track.png dimensions must be within 1..{MAX_TRACK_DIM}"])
+
+    root = Path(data_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    dest = root / name
+    if dest.exists() and not overwrite:
+        raise ValidationError([f"world '{name}' already exists (set overwrite=1)"])
+    tmp = root / f".{name}.tmp-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir(parents=True, exist_ok=False)
+    backup = None
+    try:
+        (tmp / "world.json").write_bytes(world_bytes)
+        (tmp / "track.png").write_bytes(track_png_bytes)
+        validate_world_data(json.loads((tmp / "world.json").read_text(encoding="utf-8")),
+                            name=name, directory=tmp)
+        if dest.exists():
+            backup = root / f".{name}.bak-{uuid.uuid4().hex[:8]}"
+            os.rename(dest, backup)
+        os.rename(tmp, dest)
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if backup is not None and backup.exists() and not dest.exists():
+            os.rename(backup, dest)
+        raise
+    return dest
+
+
+def list_worlds(data_dir: Path) -> List[Dict[str, Any]]:
+    root = Path(data_dir)
+    out = []
+    if not root.is_dir():
+        return out
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        item: Dict[str, Any] = {"name": d.name, "valid": True, "errors": [], "world": None}
+        try:
+            world = validate_world_dir(d)
+            item["world"] = world
+            tr = world.get("track", {})
+            item["summary"] = {
+                "width_m": tr.get("width_m"), "height_m": tr.get("height_m"),
+                "obstacles": len(world.get("obstacles", []) or []),
+                "fog_polygons": len(tr.get("fog_polygons", []) or []),
+            }
+        except ValidationError as exc:
+            item["valid"] = False
+            item["errors"] = exc.errors
+        except Exception as exc:
+            item["valid"] = False
+            item["errors"] = [str(exc)]
+        out.append(item)
+    return out
+
+
+def _rect_axes(yaw: float):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return (c, s), (-s, c)
+
+
+def _obb_overlap(c1, yaw1, hx1, hy1, c2, yaw2, hx2, hy2) -> bool:
+    a1, b1 = _rect_axes(yaw1)
+    a2, b2 = _rect_axes(yaw2)
+    dx, dy = c2[0] - c1[0], c2[1] - c1[1]
+    for ax, ay in (a1, b1, a2, b2):
+        dist = abs(dx * ax + dy * ay)
+        r1 = hx1 * abs(a1[0] * ax + a1[1] * ay) + hy1 * abs(b1[0] * ax + b1[1] * ay)
+        r2 = hx2 * abs(a2[0] * ax + a2[1] * ay) + hy2 * abs(b2[0] * ax + b2[1] * ay)
+        if dist > r1 + r2 + 1e-9:
+            return False
+    return True
+
+
+def _circle_obb_overlap(cc, r, rect_c, yaw, hx, hy) -> bool:
+    a, b = _rect_axes(yaw)
+    dx, dy = cc[0] - rect_c[0], cc[1] - rect_c[1]
+    lx, ly = dx * a[0] + dy * a[1], dx * b[0] + dy * b[1]
+    qx = max(-hx, min(hx, lx))
+    qy = max(-hy, min(hy, ly))
+    return (lx - qx) ** 2 + (ly - qy) ** 2 <= r * r + 1e-12
+
+
+def validate_vehicle_fits_world(world: Dict[str, Any], vehicle: Dict[str, Any]) -> None:
+    """Session-start check: vehicle 2D footprint must not overlap obstacles."""
+    v = vehicle.get("vehicle", {})
+    geom = {**{"wheelbase_m": 0.40, "track_width_m": 0.26,
+               "wheel_radius_m": 0.05, "wheel_width_m": 0.03}, **v}
+    start = world.get("track", {}).get("start", {})
+    cx, cy = float(start.get("x", 0.0)), float(start.get("y", 0.0))
+    yaw = float(start.get("yaw_rad", 0.0))
+    hx = float(geom["wheelbase_m"]) / 2.0 + float(geom["wheel_radius_m"])
+    hy = float(geom["track_width_m"]) / 2.0 + float(geom["wheel_width_m"]) / 2.0
+    W = float(world.get("track", {}).get("width_m", 0.0))
+    H = float(world.get("track", {}).get("height_m", 0.0))
+    a, b = _rect_axes(yaw)
+    for sx, sy in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+        px = cx + sx * hx * a[0] + sy * hy * b[0]
+        py = cy + sx * hx * a[1] + sy * hy * b[1]
+        if px < -1e-9 or px > W + 1e-9 or py < -1e-9 or py > H + 1e-9:
+            raise ValidationError(["vehicle footprint leaves the field at start"])
+    for i, ob in enumerate(world.get("obstacles", []) or []):
+        ox, oy = float(ob["x"]), float(ob["y"])
+        if ob.get("type") == "barrel":
+            r = float(ob["diameter_m"]) / 2.0
+            if _circle_obb_overlap((ox, oy), r, (cx, cy), yaw, hx, hy):
+                raise ValidationError([f"vehicle footprint overlaps obstacles[{i}] at start"])
+        elif ob.get("type") == "box":
+            sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
+            if _obb_overlap((cx, cy), yaw, hx, hy, (ox, oy),
+                            float(ob.get("yaw_rad", 0.0)), sx / 2.0, sy / 2.0):
+                raise ValidationError([f"vehicle footprint overlaps obstacles[{i}] at start"])
+
+
+

@@ -1,0 +1,36 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb libgl1-mesa-dri libglx-mesa0 libglu1-mesa libxi6 libxmu6 libxrender1 libxrandr2 \
+    libglib2.0-0t64 libegl1 libdbus-1-3 libgssapi-krb5-2 libsndio7.0 \
+    libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+    libxcb-render0 libxcb-shape0 libxcb-util1 libxcb-xkb1 libxcb-cursor0 \
+    fontconfig fonts-dejavu-core \
+    python3 python3-pip python3-venv build-essential ca-certificates wget bzip2 \
+    && rm -rf /var/lib/apt/lists/*
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+# Webots R2025a (fixed version; tarball may extract as webots or webots-*)
+RUN wget -q https://github.com/cyberbotics/webots/releases/download/R2025a/webots-R2025a-x86-64.tar.bz2 -O /tmp/webots.tar.bz2 \
+    && tar -xjf /tmp/webots.tar.bz2 -C /usr/local \
+    && rm -f /tmp/webots.tar.bz2 \
+    && if [ ! -d /usr/local/webots ]; then \
+         d="$(find /usr/local -maxdepth 1 -mindepth 1 -type d -name 'webots*' | head -n 1)"; \
+         if [ -n "$d" ]; then mv "$d" /usr/local/webots; fi; \
+       fi \
+    && test -x /usr/local/webots/webots
+ENV WEBOTS_HOME=/usr/local/webots
+ENV PATH=$PATH:/usr/local/webots
+
+# Offline asset cache (directory contains .keep so COPY is never empty)
+COPY docker/webots-assets/ /root/.cache/Cyberbotics/Webots/assets/
+
+# Locked Python dependencies
+WORKDIR /app
+COPY requirements.txt /app/requirements.txt
+RUN pip3 install --break-system-packages -r /app/requirements.txt
+
+COPY . /app
+RUN bash /app/docker/build_controllers.sh
+
+CMD ["uvicorn", "portal.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

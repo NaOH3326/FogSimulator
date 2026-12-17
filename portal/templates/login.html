@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · Login</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="card">
+    <h1>FogSim</h1>
+    <p class="credit" style="text-align:center;margin-top:-6px;margin-bottom:18px">
+      Fog Simulation · designed by <strong>钠的水溶液</strong>
+    </p>
+    <form method="post" action="/login">
+      <label>Password <input type="password" name="password" autofocus required></label>
+      <button type="submit">Login</button>
+    </form>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  </main>
+  <footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

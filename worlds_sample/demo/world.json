@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "demo",
+  "track": {
+    "image": "track.png",
+    "width_m": 6.0,
+    "height_m": 4.0,
+    "start": { "x": 0.5, "y": 2.0, "yaw_rad": 0.0 },
+    "finish": { "x": 5.5, "y": 2.0, "radius_m": 0.3 },
+    "fog_polygons": [ [ [3.0, 1.0], [5.0, 1.0], [5.0, 3.0], [3.0, 3.0] ] ]
+  },
+  "obstacles": [
+    { "id": "b1", "type": "barrel", "x": 2.35, "y": 1.55, "diameter_m": 0.30, "height_m": 0.50 },
+    { "id": "box1", "type": "box", "x": 4.1, "y": 2.6, "size_m": [0.4, 0.4, 0.5], "yaw_rad": 0.0 }
+  ]
+}

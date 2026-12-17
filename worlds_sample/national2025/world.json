@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "national2025",
+  "track": {
+    "image": "track.png",
+    "width_m": 7.416,
+    "height_m": 5.235,
+    "start": {
+      "x": 2.76,
+      "y": 0.62,
+      "yaw_rad": 3.141593
+    },
+    "finish": {
+      "x": 2.76,
+      "y": 0.62,
+      "radius_m": 0.25
+    },
+    "fog_polygons": []
+  },
+  "obstacles": []
+}

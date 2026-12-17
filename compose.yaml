@@ -1,0 +1,22 @@
+services:
+  fogsim:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      # Defaults are the fixed design ports; env vars allow overriding the
+      # host-side port if 8000/31000 already used on the host.
+      - "${FOGSIM_WEB_PORT:-8000}:8000"          # Web / MJPEG
+      - "${FOGSIM_API_HOST_PORT:-31000}:31000"   # TCP API gateway
+    volumes:
+      - ./data:/data       # worlds/vehicles editable; session dirs + DB under ./data
+    environment:
+      FOGSIM_PASSWORD: "team-password"
+      FOGSIM_API_PORT: "31000"
+      FOGSIM_START_TIMEOUT: "45"
+      WEBOTS_MODE: "realtime"
+      # FOGSIM_PUBLIC_HOST: "192.168.1.10"   # hostname only
+      # MAX_SESSIONS: "0"                    # optional soft limit (0 = unlimited)
+    shm_size: "2g"         # tmpfs for /dev/shm state.bin (~6.5MB/session)
+    stop_grace_period: 30s
+    # devices: ["/dev/dri:/dev/dri"]   # optional iGPU GL (disable LIBGL_ALWAYS_SOFTWARE)

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FogSim · {{ token }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <b>FogSim</b>
+  <a href="/">Sessions</a>
+  <a href="/worlds">Worlds</a>
+  <a href="/vehicles">Vehicles</a>
+  <span class="spacer"></span>
+  <span class="credit">designed by <strong>钠的水溶液</strong></span>
+  <span>API: {{ api_host }}:{{ api_port }}</span>
+</header>
+<main class="wide">
+  {% if existing %}<p class="notice">Token already has an active session; showing existing session.</p>{% endif %}
+  <h1>Session <code>{{ token }}</code></h1>
+  <div class="meta">
+    <span class="chip"><b>Token</b><code>{{ token }}</code></span>
+    <span class="chip"><b>API</b><code>{{ api_host }}:{{ api_port }}</code></span>
+    <span class="chip"><b>World</b>{{ row.world }}</span>
+    <span class="chip"><b>Vehicle</b>{{ row.vehicle }}</span>
+    <span class="chip"><b>Status</b>{{ row.status }}</span>
+    <span class="chip"><b>Logs</b>
+      <a href="/s/{{ token }}/logs/worker.log">worker.log</a>
+      <a href="/s/{{ token }}/logs/webots.log">webots.log</a>
+      <a href="/s/{{ token }}/session.json">session.json</a>
+    </span>
+  </div>
+  <div id="status" hx-get="/s/{{ token }}/status" hx-trigger="load, every 1s" hx-swap="innerHTML">loading...</div>
+  <div class="actions">
+    <form method="post" action="/s/{{ token }}/pause" class="inline"><button>Pause</button></form>
+    <form method="post" action="/s/{{ token }}/resume" class="inline"><button>Resume</button></form>
+    <form method="post" action="/s/{{ token }}/reset" class="inline"><button>Reset</button></form>
+    <form method="post" action="/s/{{ token }}/stop" class="inline"><button class="danger">Stop</button></form>
+  </div>
+  <div class="views">
+    <section class="view-card">
+      <div class="view-head">
+        <h2>Free View</h2>
+        <span class="hint">drag: left orbit / right pan / wheel zoom</span>
+      </div>
+      <div id="free-view" data-token="{{ token }}">
+        <img src="/s/{{ token }}/free.mjpg" draggable="false" alt="free view">
+      </div>
+    </section>
+    <section class="view-card">
+      <div class="view-head">
+        <h2>Camera View</h2>
+        <span class="hint">onboard camera · fog / OSD processed</span>
+      </div>
+      <img src="/s/{{ token }}/cam.mjpg" draggable="false" alt="camera view">
+    </section>
+  </div>
+</main>
+<footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
+</body>
+</html>

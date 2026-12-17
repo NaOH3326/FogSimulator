@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from worker import worldgen
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_scene_text_has_required_lines(sample_world, sample_vehicle):
+    scene = worldgen.build_scene_text(sample_world, sample_vehicle, "/dev/shm/fogsim/abc/state.bin")
+    lines = scene.splitlines()
+    assert lines[0] == "state_path /dev/shm/fogsim/abc/state.bin"
+    text = "\n".join(lines)
+    for expected in (
+        "start 0.5 2 0", "size 6 4",
+        "servo_calib 3 -45 -0.5 | 0 0 | 45 0.5",
+        "servo tau 0.08 max_rate 300 deadband 1 latency 0",
+        "motor tau 0.15 max_accel 2 max_speed 3 wheel_radius 0.05 wheel_width 0.03 steering_limit 0.5",
+        "camera 640 480 60 3",
+        "camera_mount 0.12 0 0.16 0",
+        "freecam 640 360 3",
+        "imu_noise 0.02 0.005 0 0 0 0 0 0",
+        "imu_seed 12345",
+        "fogpoly 4 3 1 5 1 5 3 3 3",
+        "obstacle barrel 2.35 1.55 0.3 0.5",
+        "obstacle box 4.1 2.6 0.4 0.4 0.5 0",
+        "osd 0 1.5 60 255 0 0",
+    ):
+        assert expected in text, expected
+
+
+def test_world_wbt_structure(sample_world, sample_vehicle, tmp_path):
+    sid = tmp_path / "sid"
+    sid.mkdir()
+    tex = str((ROOT / "worlds_sample" / "demo" / "track.png").resolve())
+    wbt = worldgen.build_world_wbt(sample_world, sample_vehicle, tex, str(sid.resolve()),
+                                   "/dev/shm/fogsim/abc/state.bin")
+    checks = [
+        "#VRML_SIM R2025a utf8", "basicTimeStep 10", 'coordinateSystem "EUN"',
+        'gpsCoordinateSystem "local"',
+        'material1 "tire"', 'material2 "default"', "coulombFriction 1", f'url "{tex}"',
+        f'controllerArgs [ "{sid.resolve()}" ]', 'controller "car_bridge"',
+        'name "car"', "physics Physics { density -1 mass 1.5 }",
+        "DEF FREECAM Robot", 'name "freecam_robot"', "supervisor TRUE",
+        'controller "freecam"',
+        "Camera {", 'name "cam"', "Gyro {", "Accelerometer {", "InertialUnit {",
+        'GPS { name "gps" }',
+        'name "steer_l"', 'name "steer_r"',
+        'name "wheel_fl"', 'name "wheel_fr"', 'name "wheel_rl"', 'name "wheel_rr"',
+        "axis 0 1 0", "axis 0 0 1", "Cylinder { height 0.03 radius 0.05 }",
+        "Box { size 0.36 0.1 0.22 }", "translation 0.12 0.16 0",
+        "rotation -1 0 0 1.5708", "near 0.05", "far 120", "Plane { size 6 4 }",
+        'name "ground_collision"', "Box { size 6 0.1 4 }",
+        "obstacle_b1", "obstacle_box1",
+    ]
+    for needle in checks:
+        assert needle in wbt, needle
+    assert "translation 0 0.08 0" in wbt  # body center gc 0.03 + h/2 0.05
+    assert "physics Physics { density -1 mass 0.05 }" in wbt  # wheel mass field
+    assert "Box { size 0.0825 0.011 0.0318 }" in wbt  # visible wheel spoke marker
+    assert 'GPS { name "gps" }' in wbt  # gpsCoordinateSystem is on WorldInfo
+    assert 'GPS { name "gps" gpsCoordinateSystem' not in wbt
+    assert "boundingObject Pose {" in wbt
+    # Physics must be a field of Robot/Solid, never a child node.
+    assert "\n    Physics" not in wbt
+    # EUN is Y-up: Plane normal is local +Z, so the ground visual plane and
+    # barrel Cylinders must be rotated Rx(-90deg) to stand upright/horizontal.
+    assert 'name "ground"\n  children [\n    Shape' in wbt
+    ground_block = wbt.split('name "ground"', 1)[0].rsplit("Solid {", 1)[1]
+    assert "rotation 1 0 0 -1.5708" in ground_block
+    barrel_block = wbt.split("obstacle_b1", 1)[0].rsplit("Solid {", 1)[1]
+    assert "rotation 1 0 0 -1.5708" in barrel_block
+
+
+def test_generate_worldgen_layout_and_controllers_copy(tmp_path, sample_world, sample_vehicle):
+    sid = tmp_path / "session"
+    sid.mkdir()
+    app_root = tmp_path / "app"
+    for name in ("car_bridge", "freecam"):
+        d = app_root / "controllers" / name
+        d.mkdir(parents=True)
+        (d / name).write_text("#!/bin/sh\nexit 0\n")
+    state_path = "/dev/shm/fogsim/session/state.bin"
+    paths = worldgen.generate_worldgen(str(sid), state_path, sample_world, sample_vehicle,
+                                       app_root=str(app_root))
+    wbt = Path(paths["wbt_path"])
+    scene = Path(paths["scene_path"])
+    assert wbt == sid / "worlds" / "world.wbt" and wbt.is_file()
+    assert scene == sid / "scene.txt" and scene.is_file()
+    assert state_path in scene.read_text()
+    copied = sid / "controllers" / "car_bridge" / "car_bridge"
+    assert copied.is_file() and copied.stat().st_mode & 0o111
+    assert (sid / "controllers" / "freecam" / "freecam").is_file()
+    (sid / "world.json").write_text(json.dumps(sample_world))
+    (sid / "vehicle.json").write_text(json.dumps(sample_vehicle))
+    w, v = worldgen.load_session_inputs(str(sid))
+    assert w["id"] == "demo" and v["id"] == "demo_car"

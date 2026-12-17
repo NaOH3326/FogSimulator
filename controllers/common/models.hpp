@@ -1,0 +1,108 @@
+// Open-loop "API characteristic" actuator models (DESIGN §6.2/§6.3).
+// No PID / speed feedback loop: users close the loop in their algorithm.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace fogsim {
+
+struct CalibrationPoint {
+  double servo_deg = 0.0;
+  double wheel_rad = 0.0;
+};
+
+class ServoCalibration {
+ public:
+  std::vector<CalibrationPoint> pts;
+
+  double clamp_deg(double deg) const {
+    if (pts.empty()) return deg;
+    return std::clamp(deg, pts.front().servo_deg, pts.back().servo_deg);
+  }
+
+  double to_wheel_rad(double servo_deg) const {
+    if (pts.empty()) return 0.0;
+    if (servo_deg <= pts.front().servo_deg) return pts.front().wheel_rad;
+    if (servo_deg >= pts.back().servo_deg) return pts.back().wheel_rad;
+    for (size_t i = 1; i < pts.size(); ++i) {
+      if (servo_deg <= pts[i].servo_deg) {
+        const auto& a = pts[i - 1];
+        const auto& b = pts[i];
+        double span = b.servo_deg - a.servo_deg;
+        if (span <= 0.0) return b.wheel_rad;
+        double t = (servo_deg - a.servo_deg) / span;
+        return a.wheel_rad + t * (b.wheel_rad - a.wheel_rad);
+      }
+    }
+    return pts.back().wheel_rad;
+  }
+};
+
+class ServoModel {
+ public:
+  ServoCalibration calib;
+  double tau_s = 0.08;
+  double max_rate_deg_s = 300.0;
+  double deadband_deg = 1.0;
+  double steering_limit_rad = 0.5;
+  double current_deg = 0.0;
+
+  void reset() { current_deg = 0.0; }
+
+  // Returns steering joint target in radians (positive = left).
+  double step(double target_deg, double dt) {
+    if (!std::isfinite(target_deg)) return calib.to_wheel_rad(current_deg);
+    target_deg = calib.clamp_deg(target_deg);
+    if (dt <= 0.0) dt = 0.0;
+    double desired = target_deg;
+    if (std::fabs(desired - current_deg) <= deadband_deg) {
+      desired = current_deg;
+    }
+    double delta;
+    if (tau_s <= 1e-9) {
+      delta = desired - current_deg;
+    } else {
+      delta = (desired - current_deg) * (1.0 - std::exp(-dt / tau_s));
+    }
+    double max_delta = max_rate_deg_s * dt;
+    delta = std::clamp(delta, -max_delta, max_delta);
+    current_deg += delta;
+    double wheel_rad = calib.to_wheel_rad(current_deg);
+    return std::clamp(wheel_rad, -steering_limit_rad, steering_limit_rad);
+  }
+};
+
+class MotorModel {
+ public:
+  double tau_s = 0.15;
+  double max_accel_mps2 = 2.0;
+  double max_speed_mps = 3.0;
+  double wheel_radius_m = 0.05;
+  double left_mps = 0.0;
+  double right_mps = 0.0;
+
+  void reset() { left_mps = 0.0; right_mps = 0.0; }
+
+  double step_channel(double current, double target, double dt) const {
+    if (!std::isfinite(target)) return current;
+    target = std::clamp(target, -max_speed_mps, max_speed_mps);
+    double delta;
+    if (tau_s <= 1e-9) {
+      delta = target - current;
+    } else {
+      delta = (target - current) * (1.0 - std::exp(-dt / tau_s));
+    }
+    double max_delta = max_accel_mps2 * dt;
+    delta = std::clamp(delta, -max_delta, max_delta);
+    return std::clamp(current + delta, -max_speed_mps, max_speed_mps);
+  }
+
+  void step(double target_left_mps, double target_right_mps, double dt) {
+    left_mps = step_channel(left_mps, target_left_mps, dt);
+    right_mps = step_channel(right_mps, target_right_mps, dt);
+  }
+};
+
+}  // namespace fogsim
