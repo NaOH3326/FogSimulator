@@ -1,0 +1,11 @@
+# runtime data (compose bind mount: ./data:/data)
+/data/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+
+# misc
+*.log
+.DS_Store
