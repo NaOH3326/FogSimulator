@@ -172,6 +172,70 @@ def _draw_dots(rgb: np.ndarray, pixels: Iterable[Tuple[int, int]],
             rgb[y0:y1, x0:x1, :] = col
 
 
+def apply_camera_fog(rgb: np.ndarray, env: Dict[str, Any],
+                     vehicle: Optional[Dict[str, Any]] = None) -> np.ndarray:
+    """Depth-approximated optical fog for the onboard camera only.
+
+    Webots' global ``Fog`` node also fogs the supervisor Free View, which makes
+    zoomed-out debugging unusable. Fog is therefore applied here on the real
+    camera image (processed/FB slots), leaving the Free View slot untouched.
+    Distance is estimated by intersecting each camera ray with the ground
+    plane; rays above the horizon are treated as fully attenuated.
+    """
+    fog = env.get("fog", {})
+    if not fog.get("enabled"):
+        return rgb
+    vis = float(fog.get("visibility_m", 10.0))
+    if vis <= 0.0:
+        return rgb
+    fog_type = str(fog.get("fog_type", "EXPONENTIAL2"))
+    color = np.asarray(fog.get("color_rgb", [235, 240, 245]), dtype=np.float32)
+    color = np.clip(color, 0.0, 255.0)
+    h, w = rgb.shape[:2]
+    if h <= 0 or w <= 0:
+        return rgb
+
+    cam_cfg = (vehicle or {}).get("sensors", {}).get("camera", {}) if vehicle else {}
+    mount = cam_cfg.get("mount", {}) if isinstance(cam_cfg, dict) else {}
+    hfov = math.radians(float(cam_cfg.get("fov_deg", 60.0)))
+    pitch = math.radians(float(mount.get("pitch_deg", 0.0)))
+    cam_h = max(0.001, float(mount.get("z_m", 0.16)))
+    # Estimate at reduced resolution; fog is smooth and this keeps 720p cheap.
+    scale = max(1, int(math.ceil(max(w / 640.0, h / 360.0))))
+    fw, fh = max(2, (w + scale - 1) // scale), max(2, (h + scale - 1) // scale)
+    f = (fw * 0.5) / math.tan(hfov * 0.5)
+    # Pixel rays in camera frame: +X forward, +Y left, +Z up. Match
+    # worker.frames.project_camera_point_ex's u/v sign conventions.
+    u = (np.arange(fw, dtype=np.float32) + 0.5 - fw * 0.5)
+    v = (np.arange(fh, dtype=np.float32) + 0.5 - fh * 0.5)
+    left = -(u / f)[None, :]
+    v_over_f = (v / f)[:, None]
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    # Convert camera-local (forward=1, up=-v/f) to car frame (fwd, up=up).
+    fwd = (cp + v_over_f * sp).astype(np.float32)
+    up = (sp - v_over_f * cp).astype(np.float32)
+    down = -up
+    ray_len = np.sqrt(fwd * fwd + left * left + up * up)
+    # For downward rays: t = cam_height / down; Euclidean distance = t * |ray|.
+    safe_down = np.where(down > 1e-5, down, 1e-5)
+    dist = np.where(down > 1e-5, (cam_h / safe_down) * ray_len, 1e6).astype(np.float32)
+    t = np.clip(dist / vis, 0.0, 1.0)
+    if fog_type == "LINEAR":
+        factor = t
+    elif fog_type == "EXPONENTIAL":
+        k = 3.0
+        factor = (1.0 - np.exp(-k * t)) / (1.0 - math.exp(-k))
+    else:  # EXPONENTIAL2
+        k = 3.0
+        factor = (1.0 - np.exp(-(k * t) * (k * t))) / (1.0 - math.exp(-(k * k)))
+    factor = np.clip(factor, 0.0, 1.0).astype(np.float32)
+    if (fh, fw) != (h, w):
+        factor = cv2.resize(factor, (w, h), interpolation=cv2.INTER_LINEAR)
+    factor = factor[:, :, None]
+    out = rgb.astype(np.float32) * (1.0 - factor) + color[None, None, :] * factor
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
 def apply_camera_env(rgb: np.ndarray, env: Dict[str, Any], epoch: int,
                      seq: int, capture_ns: int) -> Optional[np.ndarray]:
     """Apply envconfig camera/lighting sensor disturbances deterministically.
@@ -243,6 +307,7 @@ def process_raw_frame(raw: Frame, world: Optional[Dict[str, Any]] = None,
     w, h = raw.meta.width, raw.meta.height
     rgb = bgra_to_rgb(raw.pixels, w, h)
     env = resolve_envconfig(envconfig)
+    rgb = apply_camera_fog(rgb, env, vehicle)
     return apply_camera_env(rgb, env, raw.meta.epoch, raw.meta.seq,
                             raw.meta.capture_ns)
 

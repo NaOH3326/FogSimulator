@@ -61,6 +61,20 @@ int main(int argc, char** argv) {
   ServoCalibration flip; flip.pts = {{-45, 0.5}, {0, 0}, {45, -0.5}};
   assert(near(flip.to_wheel_rad(45), -0.5));
 
+  // Ackermann front-wheel steering: inner wheel turns more than outer.
+  auto ack_l = ackermann_angles(0.30, 0.40, 0.26, 0.50);
+  assert(ack_l.left > 0.30 && ack_l.right < 0.30);
+  assert(ack_l.left > ack_l.right && ack_l.right > 0.0);
+  double ack_check = std::atan(0.40 / (0.40 / std::tan(0.30) - 0.13));
+  assert(near(ack_l.left, ack_check, 1e-9));
+  auto ack_r = ackermann_angles(-0.30, 0.40, 0.26, 0.50);
+  assert(ack_r.left < 0.0 && ack_r.right < 0.0);
+  assert(std::fabs(ack_r.right) > std::fabs(ack_r.left));
+  auto ack_zero = ackermann_angles(0.0, 0.40, 0.26, 0.50);
+  assert(near(ack_zero.left, 0.0) && near(ack_zero.right, 0.0));
+  auto ack_clamped = ackermann_angles(0.50, 0.40, 0.26, 0.50);
+  assert(ack_clamped.left <= 0.50 + 1e-12 && ack_clamped.right < 0.50);
+
   // Motor model
   MotorModel motor;
   motor.tau_s = 0.0; motor.max_accel_mps2 = 100.0; motor.max_speed_mps = 3.0;
@@ -84,6 +98,7 @@ int main(int argc, char** argv) {
     assert(!sc.state_path.empty());
     assert(sc.servo_calib.size() >= 2);
     assert(sc.camera_sample_steps >= 1);
+    assert(sc.wheelbase_m > 0.0 && sc.track_width_m > 0.0);
     std::printf("scene state=%s start=%.3f,%.3f,%.3f calib=%zu seed=%llu\n",
                 sc.state_path.c_str(), sc.start_x, sc.start_y, sc.start_yaw,
                 sc.servo_calib.size(), (unsigned long long)sc.imu_seed);

@@ -1,11 +1,11 @@
 # FogSim v2 详细工作文档
 
-> 文档版本：v1.4（2026-12-18）· 状态：v2.1 增补已实现
+> 文档版本：v1.5（2026-12-18）· 状态：v2.1 增补已实现
 > 用途：换到主力机开发的自包含工作文档。实现时以本文档为权威；与旧仓库 FogRescueSimulator 无任何依赖关系。
 > 工作名：`fogsim`（可改）
 > v1.4 相对 v1.3 的变更摘要（冲突处以 **§18** 为准）：
 > - **协议 v2**：HELLO proto_ver=2；GET_FB 仅返回真实相机 JPEG（不再传 RGB888，`format=1,mode,quality`）；新增 `CAM_INIT/CAM_INIT_OK`、可选 `PUT_PROC` 回传 + NO SIGNAL；`user/` 独立 SDK（C99/Python）。
-> - **真实相机原则**：`fog_polygons` 整帧涂白与 OSD 不再进入相机/API/Web Camera View；环境雾/光照改为 envconfig 生成 Webots `Fog`/`Background`/`DirectionalLight` 物理渲染。
+> - **真实相机原则**：`fog_polygons` 整帧涂白与 OSD 不再进入相机/API/Web Camera View；环境光照由 envconfig 生成 Webots `Background`/`DirectionalLight`，雾由 worker 相机后处理按深度施加（仅车载相机，Free View 不受影响）。
 > - **state.bin ABI v2 (`FOGSBUF2`)**：raw/camera-fullres/free/fb(JPEG)/user(JPEG)；`cam_init` 请求/应用配置块；默认渲染 1280×720。
 > - **envconfig**：环境/传感器扰动独立 JSON（fog/lighting/camera/imu），默认 ideal，Web 管理/会话选择/快照；car_bridge IMU 扰动。
 > - **平台运维**：会话删除（终态 Delete / 活跃 Stop & Delete / Clear finished）；容器 entrypoint 按 UID/GID 修复 `./data` 并降权；MJPEG q88 + 缓存；VirtualGL/EGL 硬件渲染 + 自动回退。
@@ -1075,7 +1075,7 @@ fogsim/
 - **核心原则**：服务器不返回真实摄像头不会返回的东西。`GET_FB` 只返回真实相机 JPEG，不含 OSD 红点、`fog_polygons` 整帧涂白、pose/真值/模拟器叠层。
 - 管线：
   `Webots Camera（BGRA，默认 1280×720）→ envconfig 相机/光照扰动 → 真实相机 RGB（processed 槽，Web Camera View 用，MJPEG q88 + 缓存）→ cam_init resize/灰度/JPEG（受 envconfig jpeg_quality_cap 限制）→ fb 槽（JPEG）→ GET_FB`。
-- 旧 `track.fog_polygons` 与 `vehicle.osd` **废弃**：校验仍兼容旧文件，但不再进入相机/API/Web Camera View；相关 legacy 投影/雾函数仅保留供测试参考。Webots `Fog`（envconfig）负责真实距离雾。
+- 旧 `track.fog_polygons` 与 `vehicle.osd` **废弃**：校验仍兼容旧文件，但不再进入相机/API/Web Camera View；相关 legacy 投影/雾函数仅保留供测试参考。envconfig 雾在 worker 相机后处理按深度施加，Webots 世界不再放全局 `Fog` 节点（避免 Free View 被雾遮挡，见 §18.9）。
 - Free View 默认 1280×720，仅 Web 观战 UI 使用，不通过 API 暴露。
 - Web MJPEG 质量 `FOGSIM_MJPEG_QUALITY` 默认 88（范围 1..100），相机视图再与 session envconfig 的 `camera.jpeg_quality_cap` 取较小值；有界 LRU JPEG 缓存 key=`(sid, view, epoch, seq, quality)`（最多 128 帧）；`main.wide` 最大宽度 1280px 避免放大。
 - 会话页新增第三视图 **下位机回传 / Algo View**（`#algo-view`），前端每 300ms 轮询 `/s/<token>/user/state` 切换 NO SIGNAL 遮罩与状态信息。
@@ -1131,8 +1131,8 @@ fogsim/
   - `imu`：`extra_accel_noise`/`extra_gyro_noise`(0..100)、`bias_walk_accel/gyro`(3×[0,10])、`scale_error`(6×[0.01,10]，默认 1)、`dropout_prob`(0..1)、`latency_ms`(0..10000，保留)
 - 语义：envconfig 层叠加在车辆基线（IMU 噪声/偏置）之上，不覆盖；固定 `seed`；相机扰动按 `(seed, epoch, seq)` 派生确定性 RNG；reset 重置 IMU env bias-walk/RNG（car_bridge），车辆 IMU RNG 保持 reset 不重播种。`latency_ms` 已校验但延迟队列留待后续阶段（当前不施加延迟）。
 - 落点：
-  - **worldgen**：`fog.enabled` → Webots `Fog { color r g b(0..1), fogType "...", visibilityRange ... }`；`lighting` 静态部分 → `Background.skyColor`、`DirectionalLight { intensity, color }`。
-  - **postproc**：`apply_camera_env` 顺序：dropout(确定性跳过) → 曝光(环境+相机 EV) + flicker → tint → gamma → 高斯模糊 → 运动模糊 → 高斯噪声 → 椒盐噪声 → clip；理想配置有快速路径直接返回原图。`encode_camera_fb`：resize(INTER_AREA) → 可选灰度 → JPEG（quality=min(cam_init q, env jpeg_quality_cap)，超 2MiB 自动降质量重试）。
+  - **worldgen**：`lighting` 静态部分 → `Background.skyColor`、`DirectionalLight { intensity, color }`；**不生成 Webots 全局 `Fog` 节点**（否则 Free View 也被雾遮挡）。
+  - **postproc**：`apply_camera_fog`（在相机扰动之前）：相机射线按 `vfov/hfov/mount pitch` 与地面求交，按 `visibility_m`/`fog_type` 计算雾因子并混入 `color_rgb`；地平线以上射线按远距全雾处理；仅在 processed/FB 槽生效，Free 槽保持干净。`apply_camera_env` 顺序：dropout(确定性跳过) → 曝光(环境+相机 EV) + flicker → tint → gamma → 高斯模糊 → 运动模糊 → 高斯噪声 → 椒盐噪声 → clip；理想配置有快速路径直接返回原图。`encode_camera_fb`：resize(INTER_AREA) → 可选灰度 → JPEG（quality=min(cam_init q, env jpeg_quality_cap)，超 2MiB 自动降质量重试）。
   - **scene.txt**：新增 `env_imu extra_accel X extra_gyro Y dropout P seed S scale s0..s5 walk w0..w5`；`scene_text.hpp` 解析为 `SceneConfig.env_*`。
   - **car_bridge**：在车辆基线噪声/偏置后叠加 `base*scale + env_bias_walk + extra_noise`；bias walk 为 `b += walk*N(0,1)*sqrt(dt)`；`dropout` 时跳过该步 IMU 发布；使用独立 `env_rng(env_seed)` 与 drift 状态，reset 时清零/重播 env RNG。
   - `fog_polygons` 白块与 OSD 废弃（见 §18.1）。
@@ -1155,7 +1155,7 @@ fogsim/
 
 ### 18.7 测试与验收增补
 
-- 测试覆盖（本地 `pytest`）：会话删除/Stop&Delete/Clear finished、路径安全、envconfig 快照；协议 v2 握手/错误/CAM_INIT 合法非法（BAD_CONFIG 保持连接）/JPEG FB 头/PUT_PROC 合法非法（BAD_IMAGE 保持连接）/latest-wins；NO SIGNAL 超时/恢复/断连（实时 gateway + HTTP state）；ABI v2 新槽位/JPEG 变长写/cam cfg parity；postproc 真实相机纯净性（无 OSD/白雾）、cam_init 灰度/缩放/质量上限、envconfig 确定性/丢帧；worldgen Fog/灯光/env_imu 与 C++ parser；renderer 选择与回退；客户端/C 探针/示例编译（`-lm`）；lap_demo 合成帧单元测试。
+- 测试覆盖（本地 `pytest`）：会话删除/Stop&Delete/Clear finished、路径安全、envconfig 快照；协议 v2 握手/错误/CAM_INIT 合法非法（BAD_CONFIG 保持连接）/JPEG FB 头/PUT_PROC 合法非法（BAD_IMAGE 保持连接）/latest-wins；NO SIGNAL 超时/恢复/断连（实时 gateway + HTTP state）；ABI v2 新槽位/JPEG 变长写/cam cfg parity；postproc 真实相机纯净性（无 OSD/白雾）、cam_init 灰度/缩放/质量上限、envconfig 确定性/丢帧/相机深度雾（Free View 无全局 Fog）、扰动编辑器表单解析/校验；worldgen 灯光/无全局 Fog/env_imu、科技感车体与阿克曼 C++ 单测；renderer 选择与回退；客户端/C 探针/示例编译（`-lm`）；lap_demo 合成帧单元测试。
 - 容器验证：重建镜像、真实 Webots 会话（软件/硬件路径）启动、`GET_FB` JPEG 解码、`CAM_INIT` 切换、`PUT_PROC` 回传、页面对应状态；`lap_demo.py` 在 national2025 回归一圈。
 
 ### 18.8 已知限制 / 后续
@@ -1164,3 +1164,10 @@ fogsim/
 - Web Camera View 始终显示全分辨率真实相机画面（不做 `cam_init` 降采样），下位机输出格式由 `CAM_INIT` 单独决定。
 - `PUT_PROC` 为最新帧覆盖、无历史缓冲、不落盘；Algo View NO SIGNAL 由前端轮询判定，MJPEG 流本身保持连接。
 - 硬件渲染依赖宿主机驱动/render node 权限；VirtualGL 与个别 GPU 驱动组合需实测，可随时以 `FOGSIM_RENDERER=software` 回退。
+
+### 18.9 v1.5 小修（自由视图雾 / 扰动编辑页 / 车辆外观与阿克曼 / Algo View 框）
+
+- **Free View 不受雾影响**：从 WBT 移除所有 Webots `Fog` 节点；envconfig `fog` 改由 `worker/postproc.py::apply_camera_fog` 在车载相机管线施加（射线-地面深度、三种 fog_type、降低分辨率估算后插值，近地清晰/远景雾色）；`processed`/`fb` 有雾，`free` 槽保持原图。
+- **`/envconfigs` 可视化扰动编辑器**：`portal/envconfigs.py::BUILDER_SECTIONS` 声明式 schema（fog/lighting/camera/imu 全部字段）；页面为每个数值字段渲染滑条 + 数字框（`portal/static/envconfig.js` 双向同步），支持载入已有 Envconfig（含内置 `foggy_demo`）、Ideal 重置、实时 JSON 预览；`POST /envconfigs/create` 解析表单（缺省字段填 ideal）、校验并原子保存，保留原 JSON 上传。当前端到端跑圈测试用例仍为 `client/examples/lap_demo.py`（national2025 + demo_car；可选 `foggy_demo` 扰动预设）。
+- **科技感车体与阿克曼转向**：`worker/worldgen.py` 为新外观（金属蓝壳/玻璃座舱/青色 LED/车顶 LiDAR/尾翼/相机吊舱/金属轮辋+霓虹轮毂+辐条），仅视觉几何，不改碰撞/质量；`models.hpp::ackermann_angles` 用中心转角、轴距 `wheelbase_m`、轮距 `track_width_m` 计算左右前轮角（内轮更大，逐轮按 `steering_limit_rad` 限幅），`scene.txt` motor 行新增 `wheelbase/track`，`car_bridge` 分别驱动 `steer_l/steer_r`。
+- **Algo View 视频框位**：`.algo-stage` 固定 16:9、带边框与圆角并始终占位；图像绝对定位 `object-fit: contain`；NO SIGNAL 叠层 `inset:0` 居中显示，不再因无流/图片未加载而塌陷、文字叠在一起。

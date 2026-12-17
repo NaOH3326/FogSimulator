@@ -32,9 +32,9 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 1. 在首页选择 World（如 `demo` 或 `national2025`）、Vehicle（`demo_car`）、可选 Envconfig（不选 = 理想世界），填写 Token（`[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`），点击 **Start**。
 2. 等待状态变为 `running`，会话页会显示 **API 地址、Token、Envconfig、渲染器、日志链接**。
 3. 页面中的视图**上下排列**并占满内容区宽度（最大 1280px）：
-   - **Free View**（1280×720）：自由相机。左键拖动环绕、右键拖动平移、滚轮缩放。
-   - **Camera View**（1280×720）：真实车载相机画面（`GET_FB` JPEG 同源，不含 OSD/白雾块；envconfig 雾/光照为物理渲染）。
-   - **下位机回传 / Algo View**：下位机可选 `PUT_PROC` 推回的 JPEG（二值化/搜线等调试图）；未推、停止推流超过 `FOGSIM_ALGO_TIMEOUT_MS` 或断连时显示 **NO SIGNAL**，服务器不伪造占位图。
+   - **Free View**（1280×720）：自由相机。左键拖动环绕、右键拖动平移、滚轮缩放；**不受 envconfig 雾影响**，拉远/调试始终清晰。
+   - **Camera View**（1280×720）：真实车载相机画面（`GET_FB` JPEG 同源，不含 OSD/白雾块；envconfig 雾/相机扰动在 worker 后处理施加，光照/天空走 Webots 物理渲染）。
+   - **下位机回传 / Algo View**：固定 16:9 带边框视频框位，下位机可选 `PUT_PROC` 推回的 JPEG（二值化/搜线等调试图）；未推、停止推流超过 `FOGSIM_ALGO_TIMEOUT_MS` 或断连时框内居中显示 **NO SIGNAL**，服务器不伪造占位图。
 4. 会话操作：`Pause` / `Resume` / `Reset`（车辆复位到起点，清空 FB/回传槽）/ `Stop`。会话列表支持删除：终态记录显示 **Delete**（含日志/目录清理），活跃会话需 **Stop & Delete**；还有 **Clear finished** 批量清理。日志：`worker.log`、`webots.log`，会话信息：`session.json`。
 
 常用环境变量（`compose.yaml`）：
@@ -91,7 +91,8 @@ python3 tools/gen_track.py --write
 
 ### 2.3 `demo_car`
 
-阿克曼转向布局：前轮 `Hinge2Joint`（绕 +Y 转向 + 绕 +Z 滚动）、后轮 `HingeJoint`，四轮均有 `RotationalMotor`。车轮外观上增加了高对比度辐条标记（纯视觉，无碰撞），行驶时可以直接看到车轮旋转。
+- **科技感外观模型**：石墨色底盘、金属蓝装甲壳、半透明座舱、青色 LED 灯带（前灯/侧裙/尾灯）、车顶 LiDAR 转塔、后扰流板、相机吊舱，以及金属轮辋 + 霓虹轮毂 + 合金辐条车轮（全部为纯视觉几何，不改变碰撞/质量/转动惯量）。
+- **前轮阿克曼转向**：前轮为 `Hinge2Joint`（绕 +Y 转向 + 绕 +Z 滚动），后轮为 `HingeJoint`；`car_bridge` 将舵机模型给出的中心转角按轴距/轮距换算成左右前轮不同转角（内轮转得更多，负方向盘对称），`scene.txt` 的 `motor` 行携带 `wheelbase`/`track`，`steering_limit` 逐轮限幅。四轮均有 `RotationalMotor`。
 
 vehicle.json 主要字段：
 
@@ -106,19 +107,19 @@ vehicle.json 主要字段：
 
 ### 2.4 Envconfig（环境/传感器扰动，默认理想世界）
 
-- 文件：`data/envconfigs/<name>.json`，Web `/envconfigs` 可列表/上传；启动会话时下拉选择，**不选 = 内置 ideal（全部无额外扰动）**。会话目录保存解析后的 `envconfig.json` 快照，`session.json` 记录名称。
-- 扰动叠加在车辆自身基线（`vehicle.sensors.imu` 噪声/偏置）之上，不覆盖；固定 `seed` 保证可复现；reset 会重置 envconfig 的随机漂移状态（车辆 IMU RNG 保持既有 reset 不重播种语义）。样例见 `envconfigs_sample/foggy_demo.json`。
+- 文件：`data/envconfigs/<name>.json`，Web `/envconfigs` 提供**可视化扰动编辑器**：每个数值参数都是滑条 + 数字输入框双向同步，支持从现有 Envconfig 一键载入（默认可用 `foggy_demo`）、Ideal 重置、实时 JSON 预览、保存/覆盖；也保留 JSON 上传。启动会话时下拉选择，**不选 = 内置 ideal（全部无额外扰动）**。会话目录保存解析后的 `envconfig.json` 快照，`session.json` 记录名称。
+- 扰动叠加在车辆自身基线（`vehicle.sensors.imu` 噪声/偏置）之上，不覆盖；固定 `seed` 保证可复现；reset 会重置 envconfig 的随机漂移状态（车辆 IMU RNG 保持既有 reset 不重播种语义）。内置样例 `envconfigs_sample/foggy_demo.json` 是当前端到端测试预设（雾 vis=4.5m、曝光 -0.35 EV、相机 blur=0.6 / noise=4 / dropout=2% / qcap=80、IMU 噪声与尺度误差/漂移）。跑圈端到端测试用例见 §4 `lap_demo.py`。
 - Schema（字段均可选，缺省 = 0/关闭，作用同上）：
 
 | 区块 | 字段 |
 | --- | --- |
 | 顶层 | `schema_version: 1`、`id`、`description`、`seed` |
-| `fog` | `enabled`、`visibility_m`、`color_rgb[3]`、`fog_type`（`LINEAR`/`EXPONENTIAL`/`EXPONENTIAL2`）→ Webots 原生 `Fog` 物理距离雾 |
+| `fog` | `enabled`、`visibility_m`、`color_rgb[3]`、`fog_type`（`LINEAR`/`EXPONENTIAL`/`EXPONENTIAL2`）→ 车载相机后处理距离雾（按地面交点近似深度，Free View 不受影响） |
 | `lighting` | `exposure_ev`、`sky_color[3]`、`directional_intensity`、`directional_color[3]`、`tint_rgb[3]`、`flicker_hz`、`flicker_depth` |
 | `camera` | `exposure_ev`、`gamma`、`blur_sigma_px`、`motion_blur_length_px`、`motion_blur_angle_deg`、`noise_gaussian_sigma`、`salt_pepper_prob`、`jpeg_quality_cap`、`dropout_prob`、`latency_ms` |
 | `imu` | `extra_accel_noise`、`extra_gyro_noise`、`bias_walk_accel[3]`、`bias_walk_gyro[3]`、`scale_error[6]`、`dropout_prob`、`latency_ms` |
 
-- 落点：`fog`/`lighting` 静态部分注入 Webots `Fog`/`Background`/`DirectionalLight`；`camera`/`lighting` 动态扰动在 worker 相机管线按固定种子/帧序号施加（对 `GET_FB` 与 Web Camera View 一致生效），`jpeg_quality_cap` 与 `cam_init.quality` 取较小值；`imu` 扰动由 `car_bridge` 按 `scene.txt` 的 `env_imu` 行叠加（额外白噪、尺度误差、bias 随机游走、丢样）。
+- 落点：`lighting` 静态部分注入 Webots `Background`/`DirectionalLight`；`fog` 与 `camera`/`lighting` 动态扰动均在 worker 相机管线按固定种子/帧序号施加（对 `GET_FB` 与 Web Camera View 一致生效，Free View 保持干净），雾先按相机射线-地面距离掺入再依次做 dropout/曝光/flicker/tint/gamma/模糊/噪声；`jpeg_quality_cap` 与 `cam_init.quality` 取较小值；`imu` 扰动由 `car_bridge` 按 `scene.txt` 的 `env_imu` 行叠加（额外白噪、尺度误差、bias 随机游走、丢样）。
 - `latency_ms` 字段已进入 schema/校验，真实延迟队列留待后续阶段；当前不施加额外延迟。
 - 旧的 `track.fog_polygons`（整帧涂白）与 `vehicle.osd` 不再进入相机/API 输出（已废弃；world/vehicle 校验仍兼容旧文件）。
 
@@ -190,9 +191,9 @@ python3 client/examples/lap_demo.py <host> 31000 <token>
 
 操作步骤：
 
-1. Web 页面用 `world=national2025`、`vehicle=demo_car`、token（例如 `lapdemo`）启动会话，等待 `running`。
+1. Web 页面用 `world=national2025`、`vehicle=demo_car`、token（例如 `lapdemo`）启动会话，等待 `running`；Envconfig 留空为理想世界，选择 `foggy_demo` 可测试雾/噪声/模糊下的跑圈。
 2. 运行上面的命令（容器部署时 host 填 `127.0.0.1`，端口 31000）。
-3. 看到 `LAP COMPLETE in ...s` 即完成；程序退出前会发送零速、零舵角。
+3. 看到 `LAP COMPLETE in ...s` 即完成；程序退出前会发送零速、零舵角。硬件渲染下实测约 31–32 s（FogSim v2.1 + 阿克曼转向模型）。
 
 也可以直接使用 `client/examples/line_follow.py` 做常速巡线，或参考 `client/README.md` 编写自己的 C/Python 控制程序。
 

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from portal.envconfigs import (
+    builder_schema, create_envconfig_from_form, envconfig_from_form,
     list_envconfigs, upload_envconfig, validate_envconfig_data,
 )
 from portal.validation import ValidationError
@@ -18,7 +19,8 @@ from worker.envconfig import (
     ideal_envconfig, resolve_envconfig, validate_envconfig,
 )
 from worker.postproc import (
-    PostProcessor, apply_camera_env, encode_camera_fb, process_raw_frame,
+    PostProcessor, apply_camera_env, apply_camera_fog, encode_camera_fb,
+    process_raw_frame,
 )
 from worker.state import (
     FB_CAPACITY, FMT_JPEG, FMT_RGB888, MODE_GRAY, Frame, FrameMeta, StateBuffer,
@@ -100,16 +102,103 @@ def test_worldgen_envconfig_fog_lighting_and_scene(sample_world, sample_vehicle)
     wbt = worldgen.build_world_wbt(
         sample_world, sample_vehicle, "/tmp/track.png", "/tmp/sid",
         "/dev/shm/fogsim/x/state.bin", envconfig=env)
-    assert "Fog {" in wbt
-    assert 'fogType "EXPONENTIAL2"' in wbt
-    assert "visibilityRange 4.5" in wbt
+    # Fog is applied in postproc to the onboard camera only so Free View
+    # stays clear; no global Webots Fog node in the world.
+    assert "Fog {" not in wbt
+    assert 'fogType "EXPONENTIAL2"' not in wbt
     assert "skyColor [ 0.5 0.58 0.7 ]" in wbt
     assert "intensity 0.75" in wbt
+    assert "wheelbase 0.4 track 0.26" in "\n".join(
+        worldgen.build_scene_text(
+            sample_world, sample_vehicle, "/dev/shm/fogsim/x/state.bin",
+            envconfig=env).splitlines()[:8])
     scene = worldgen.build_scene_text(
         sample_world, sample_vehicle, "/dev/shm/fogsim/x/state.bin", envconfig=env)
     assert ("env_imu extra_accel 0.05 extra_gyro 0.01 dropout 0 seed 2025 "
             "scale 1.01 0.99 1.02 1.01 0.99 1 "
             "walk 0.005 0.005 0.005 0.001 0.001 0.001") in scene
+
+def test_camera_fog_affects_distance_not_freeview(sample_vehicle):
+    # Fake camera scene: dark image; far (top) pixels should approach fog color,
+    # near (bottom) pixels should stay close to the original dark value.
+    rgb = np.full((180, 320, 3), 40, dtype=np.uint8)
+    env = resolve_envconfig({
+        "fog": {"enabled": True, "visibility_m": 3.0,
+                "color_rgb": [220, 230, 240], "fog_type": "EXPONENTIAL2"}})
+    out = apply_camera_fog(rgb, env, sample_vehicle)
+    assert out.shape == rgb.shape
+    top = out[0, 160].astype(int)
+    bottom = out[-1, 160].astype(int)
+    assert int(top.mean()) > 180, top
+    assert int(bottom.mean()) < 100, bottom
+    assert int(top.mean()) > int(bottom.mean())
+    # Deterministic.
+    assert np.array_equal(out, apply_camera_fog(rgb, env, sample_vehicle))
+    # LINEAR/EXPONENTIAL also work; disabled fog is a no-op.
+    for kind in ("LINEAR", "EXPONENTIAL"):
+        e2 = copy.deepcopy(env)
+        e2["fog"]["fog_type"] = kind
+        o2 = apply_camera_fog(rgb, e2, sample_vehicle)
+        assert o2.shape == rgb.shape
+    off = resolve_envconfig({})
+    off_out = apply_camera_fog(rgb, off, sample_vehicle)
+    assert np.array_equal(off_out, rgb)
+    # Camera postproc applies fog to processed/FB, but worldgen has no Fog node.
+    raw = Frame(FrameMeta(epoch=0, seq=1, width=16, height=12, valid=1),
+                bytes([20, 20, 20, 255]) * (16 * 12))
+    fogged = process_raw_frame(raw, None, sample_vehicle, envconfig=env)
+    assert fogged is not None and int(fogged.mean()) > 20
+
+
+def test_envconfig_builder_form_roundtrip(tmp_path):
+    schema = builder_schema()
+    assert [s["section"] for s in schema] == ["fog", "lighting", "camera", "imu"]
+    assert any(f["kind"] == "num" for s in schema for f in s["fields"])
+    form = {
+        "name": "my_fog", "description": "builder test", "seed": "42",
+        "fog.enabled": "1", "fog.visibility_m": "3.5", "fog.fog_type": "LINEAR",
+        "fog.color_rgb.0": "210", "fog.color_rgb.1": "220", "fog.color_rgb.2": "230",
+        "camera.noise_gaussian_sigma": "6.0", "camera.jpeg_quality_cap": "75",
+        "imu.scale_error.5": "0.95", "imu.bias_walk_gyro.2": "0.02",
+    }
+    cfg = envconfig_from_form(form)
+    assert cfg["id"] == "my_fog" and cfg["seed"] == 42
+    assert cfg["description"] == "builder test"
+    assert cfg["fog"]["enabled"] is True
+    assert cfg["fog"]["visibility_m"] == 3.5
+    assert cfg["fog"]["fog_type"] == "LINEAR"
+    assert cfg["fog"]["color_rgb"] == [210, 220, 230]
+    assert cfg["camera"]["noise_gaussian_sigma"] == 6.0
+    assert cfg["camera"]["jpeg_quality_cap"] == 75
+    assert isinstance(cfg["camera"]["jpeg_quality_cap"], int)
+    assert cfg["camera"]["gamma"] == 1.0  # untouched field keeps ideal default
+    assert cfg["imu"]["scale_error"][5] == 0.95
+    assert cfg["imu"]["scale_error"][0] == 1.0
+    assert cfg["imu"]["bias_walk_gyro"] == [0.0, 0.0, 0.02]
+
+    dest = create_envconfig_from_form(tmp_path, form)
+    assert dest == tmp_path / "my_fog.json"
+    saved = json.loads(dest.read_text())
+    assert saved["fog"]["visibility_m"] == 3.5 and saved["id"] == "my_fog"
+
+    bad = dict(form, **{"fog.visibility_m": "0"})
+    with pytest.raises(ValidationError):
+        envconfig_from_form(bad)
+    bad = dict(form, **{"fog.fog_type": "BOGUS"})
+    with pytest.raises(ValidationError):
+        envconfig_from_form(bad)
+    bad = dict(form, **{"camera.jpeg_quality_cap": "3.5"})
+    with pytest.raises(ValidationError):
+        envconfig_from_form(bad)
+    bad = dict(form, **{"imu.extra_accel_noise": "not-a-number"})
+    with pytest.raises(ValidationError):
+        envconfig_from_form(bad)
+    bad = dict(form, name="..")
+    with pytest.raises(ValidationError):
+        create_envconfig_from_form(tmp_path, bad)
+    with pytest.raises(ValidationError):
+        create_envconfig_from_form(tmp_path, form)  # no overwrite
+
 
 def test_camera_env_disturbances_deterministic():
     rgb = np.full((12, 16, 3), 100, dtype=np.uint8)

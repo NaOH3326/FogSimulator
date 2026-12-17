@@ -48,15 +48,41 @@ def _num(x: float) -> str:
     return f"{v:.6g}"
 
 
-def _appearance(rgb, roughness: float = 0.8) -> str:
-    return (f"PBRAppearance {{ baseColor {_num(rgb[0])} {_num(rgb[1])} {_num(rgb[2])} "
-            f"roughness {_num(roughness)} metalness 0 }}")
+def _appearance(rgb, roughness: float = 0.8, metalness: float = 0.0,
+                emissive=None, transparency: Optional[float] = None) -> str:
+    s = (f"PBRAppearance {{ baseColor {_num(rgb[0])} {_num(rgb[1])} {_num(rgb[2])} "
+         f"roughness {_num(roughness)} metalness {_num(metalness)}")
+    if emissive is not None:
+        s += (f" emissiveColor {_num(emissive[0])} {_num(emissive[1])} "
+              f"{_num(emissive[2])}")
+    if transparency is not None:
+        s += f" transparency {_num(transparency)}"
+    return s + " }"
 
 
-def _box_shape(size_xyz, translation, rgb) -> str:
+def _rotation_text(rotation) -> str:
+    if not rotation:
+        return ""
+    return (f" rotation {_num(rotation[0])} {_num(rotation[1])} "
+            f"{_num(rotation[2])} {_num(rotation[3])}")
+
+
+def _box_shape(size_xyz, translation, rgb, rotation=None, roughness: float = 0.8,
+               metalness: float = 0.0, emissive=None,
+               transparency: Optional[float] = None) -> str:
     return (f"Transform {{ translation {_num(translation[0])} {_num(translation[1])} "
-            f"{_num(translation[2])} children [ Shape {{ appearance {_appearance(rgb)} "
+            f"{_num(translation[2])}{_rotation_text(rotation)} children [ Shape {{ "
+            f"appearance {_appearance(rgb, roughness, metalness, emissive, transparency)} "
             f"geometry Box {{ size {_num(size_xyz[0])} {_num(size_xyz[1])} {_num(size_xyz[2])} }} }} ] }}")
+
+
+def _cyl_shape(radius: float, height: float, translation, rgb,
+               rotation=None, roughness: float = 0.6, metalness: float = 0.0,
+               emissive=None, transparency: Optional[float] = None) -> str:
+    return (f"Transform {{ translation {_num(translation[0])} {_num(translation[1])} "
+            f"{_num(translation[2])}{_rotation_text(rotation)} children [ Shape {{ "
+            f"appearance {_appearance(rgb, roughness, metalness, emissive, transparency)} "
+            f"geometry Cylinder {{ height {_num(height)} radius {_num(radius)} }} }} ] }}")
 
 
 def _calibration_points(vehicle: Dict[str, Any]) -> List[tuple]:
@@ -93,7 +119,9 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
         f"max_speed {_num(motor['max_speed_mps'])} "
         f"wheel_radius {_num(v.get('wheel_radius_m', 0.05))} "
         f"wheel_width {_num(v.get('wheel_width_m', 0.03))} "
-        f"steering_limit {_num(phys['steering_limit_rad'])}",
+        f"steering_limit {_num(phys['steering_limit_rad'])} "
+        f"wheelbase {_num(v.get('wheelbase_m', 0.40))} "
+        f"track {_num(v.get('track_width_m', 0.26))}",
         f"camera {int(cam['width'])} {int(cam['height'])} {_num(cam['fov_deg'])} {steps}",
         f"camera_mount {_num(mount['x_m'])} {_num(mount['y_m'])} "
         f"{_num(mount['z_m'])} {_num(mount['pitch_deg'])}",
@@ -132,6 +160,21 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
 def _wheel_solid(name: str, wheel_radius: float, wheel_width: float, wheel_mass: float,
                  translation: str = "0 0 0") -> str:
     # Webots Cylinder's axis is local Z, which is already the wheel axle.
+    # Tech-style wheel: slick tire + metallic rim disc + neon hub + alloy spokes.
+    wr, ww = wheel_radius, wheel_width
+    spokes = []
+    for k in range(5):
+        angle = math.radians(36.0 * k)
+        spokes.append(
+            f"""    Transform {{
+      rotation 0 0 1 {_num(angle)}
+      children [ Shape {{
+        appearance {_appearance((0.72, 0.80, 0.90), 0.25, 0.85)}
+        geometry Box {{ size {_num(wr * 1.16)} {_num(wr * 0.10)} {_num(ww * 1.06)} }}
+      }} ]
+    }}"""
+        )
+    spokes_txt = "\n".join(spokes)
     return f"""DEF {name} Solid {{
   translation {translation}
   name "{name}"
@@ -139,15 +182,26 @@ def _wheel_solid(name: str, wheel_radius: float, wheel_width: float, wheel_mass:
   physics Physics {{ density -1 mass {_num(wheel_mass)} }}
   children [
     Shape {{
-      appearance {_appearance((0.12, 0.12, 0.13), 0.9)}
-      geometry Cylinder {{ height {_num(wheel_width)} radius {_num(wheel_radius)} }}
+      appearance {_appearance((0.025, 0.03, 0.04), 0.92, 0.05)}
+      geometry Cylinder {{ height {_num(ww)} radius {_num(wr)} }}
     }}
-    Shape {{
-      appearance {_appearance((0.85, 0.78, 0.25), 0.5)}
-      geometry Box {{ size {_num(wheel_radius * 1.65)} {_num(wheel_radius * 0.22)} {_num(wheel_width * 1.06)} }}
+    Transform {{
+      translation 0 0 0
+      children [ Shape {{
+        appearance {_appearance((0.24, 0.30, 0.38), 0.22, 0.85)}
+        geometry Cylinder {{ height {_num(ww * 1.02)} radius {_num(wr * 0.62)} }}
+      }} ]
     }}
+    Transform {{
+      translation 0 0 0
+      children [ Shape {{
+        appearance {_appearance((0.18, 0.85, 1.0), 0.3, 0.3, (0.08, 0.5, 0.7))}
+        geometry Cylinder {{ height {_num(ww * 1.10)} radius {_num(wr * 0.20)} }}
+      }} ]
+    }}
+{spokes_txt}
   ]
-  boundingObject Cylinder {{ height {_num(wheel_width)} radius {_num(wheel_radius)} }}
+  boundingObject Cylinder {{ height {_num(ww)} radius {_num(wr)} }}
 }}"""
 
 
@@ -217,6 +271,85 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
     translation 0 {_num(body_y)} 0
     children [ Box {{ size {_num(bl)} {_num(bh)} {_num(bw)} }} ]
   }}"""
+
+    # Futuristic robot-car shell: graphite chassis, metallic blue armor,
+    # tinted canopy, roof LiDAR puck, LED light bars, rear wing and camera pod.
+    body_top = gc + bh
+    night = (0.035, 0.045, 0.065)
+    carbon = (0.055, 0.065, 0.085)
+    shell = (0.06, 0.18, 0.32)
+    shell_hi = (0.09, 0.27, 0.46)
+    glass = (0.04, 0.10, 0.18)
+    neon = (0.16, 0.86, 1.0)
+    neon_glow = (0.10, 0.62, 0.85)
+    tail = (1.0, 0.16, 0.12)
+    pod_x = cam_tx - 0.040
+    mast_h = max(0.012, cam_ty - body_top - 0.020)
+    body_shapes = [
+        _box_shape((bl * 1.02, bh * 0.22, bw * 0.94),
+                   (0, gc + bh * 0.11, 0), night, roughness=0.5, metalness=0.6),
+        _box_shape((bl * 0.90, bh * 0.78, bw * 0.88),
+                   (0, body_y, 0), shell, roughness=0.28, metalness=0.55),
+        _box_shape((bl * 0.68, 0.012, bw * 0.76),
+                   (-bl * 0.05, body_top - 0.003, 0), shell_hi,
+                   roughness=0.32, metalness=0.6),
+        _box_shape((bl * 0.20, 0.014, bw * 0.72),
+                   (bl * 0.29, body_top - 0.020, 0), shell_hi,
+                   rotation=(0, 0, 1, -0.16), roughness=0.3, metalness=0.55),
+        _box_shape((bl * 0.18, 0.010, bw * 0.96),
+                   (bl * 0.41, gc + 0.018, 0), carbon,
+                   roughness=0.4, metalness=0.55),
+        _box_shape((bl * 0.34, 0.050, bw * 0.60),
+                   (-bl * 0.12, body_top + 0.010, 0), glass,
+                   roughness=0.12, metalness=0.25, transparency=0.28),
+        _box_shape((bl * 0.30, 0.005, 0.018),
+                   (-bl * 0.12, body_top + 0.037, 0), carbon,
+                   roughness=0.3, metalness=0.7),
+        _box_shape((0.010, 0.014, bw * 0.62),
+                   (-bl * 0.505, gc + bh * 0.46, 0), tail,
+                   roughness=0.35, metalness=0.2, emissive=(0.85, 0.08, 0.05)),
+        _box_shape((0.050, 0.010, bw * 0.94),
+                   (-bl * 0.52, body_top + 0.030, 0), carbon,
+                   roughness=0.35, metalness=0.7),
+        _box_shape((0.008, 0.004, bw * 0.86),
+                   (-bl * 0.52 - 0.026, body_top + 0.036, 0), neon,
+                   roughness=0.3, metalness=0.2, emissive=neon_glow),
+        _box_shape((0.020, mast_h, 0.020),
+                   (pod_x + 0.005, body_top + mast_h * 0.5, cam_tz),
+                   night, roughness=0.4, metalness=0.65),
+        _box_shape((0.060, 0.040, 0.055),
+                   (pod_x, cam_ty, cam_tz), carbon,
+                   roughness=0.3, metalness=0.65),
+        _box_shape((0.040, 0.006, 0.040),
+                   (pod_x, cam_ty + 0.023, cam_tz), neon,
+                   roughness=0.3, metalness=0.2, emissive=neon_glow),
+        _box_shape((0.018, 0.012, 0.018),
+                   (-bl * 0.22, body_top + 0.002, 0), night,
+                   roughness=0.4, metalness=0.7),
+        _cyl_shape(bw * 0.14, 0.022,
+                   (-bl * 0.22, body_top + 0.016, 0), carbon,
+                   rotation=(1, 0, 0, 1.5708), roughness=0.3, metalness=0.7),
+        _cyl_shape(bw * 0.085, 0.026,
+                   (-bl * 0.22, body_top + 0.016, 0), neon,
+                   rotation=(1, 0, 0, 1.5708), roughness=0.25, metalness=0.3,
+                   emissive=neon_glow),
+    ]
+    for side in (-1, 1):
+        body_shapes.extend([
+            _box_shape((bl * 0.58, bh * 0.34, bw * 0.10),
+                       (-bl * 0.02, gc + bh * 0.38, side * bw * 0.46),
+                       carbon, roughness=0.35, metalness=0.7),
+            _box_shape((bl * 0.44, 0.010, 0.006),
+                       (-bl * 0.02, gc + bh * 0.24, side * bw * 0.50),
+                       neon, roughness=0.3, metalness=0.2, emissive=neon_glow),
+            _box_shape((0.010, 0.014, bw * 0.22),
+                       (bl * 0.495, gc + bh * 0.42, side * bw * 0.30),
+                       neon, roughness=0.3, metalness=0.2, emissive=neon_glow),
+            _box_shape((0.040, 0.050, 0.010),
+                       (-bl * 0.52, body_top + 0.015, side * bw * 0.44),
+                       carbon, roughness=0.35, metalness=0.7),
+        ])
+    body_text = "\n    ".join(body_shapes)
     return f"""DEF CAR Robot {{
   name "car"
   translation {_num(start['x'])} 0 {_num(-start['y'])}
@@ -227,8 +360,7 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
   boundingObject {body_bounding}
   physics Physics {{ density -1 mass {_num(phys['mass_kg'])} }}
   children [
-    {_box_shape((bl, bh, bw), (0, body_y, 0), (0.22, 0.30, 0.42))}
-    {_box_shape((0.05, 0.035, 0.035), (cam_tx, cam_ty, cam_tz), (0.08, 0.08, 0.08))}
+    {body_text}
     Camera {{
       name "cam"
       translation {_num(cam_tx)} {_num(cam_ty)} {_num(cam_tz)}
@@ -256,19 +388,11 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
                     envconfig: Optional[Dict[str, Any]] = None) -> str:
     env = resolve_envconfig(envconfig)
     light = env["lighting"]
-    fog = env["fog"]
     sky = " ".join(_num(float(x)) for x in light["sky_color"])
     dir_col = " ".join(_num(float(x)) for x in light["directional_color"])
+    # Fog is intentionally NOT a Webots global Fog node: that also fogs the
+    # supervisor Free View. It is applied to the onboard camera in postproc.
     fog_block = ""
-    if fog.get("enabled"):
-        fc = " ".join(_num(float(c) / 255.0) for c in fog["color_rgb"])
-        fog_block = (
-            "Fog {\n"
-            f"  color {fc}\n"
-            f"  fogType \"{fog['fog_type']}\"\n"
-            f"  visibilityRange {_num(fog['visibility_m'])}\n"
-            "}\n"
-        )
     track = world.get("track", {})
     W = float(track.get("width_m", 6.0))
     H = float(track.get("height_m", 4.0))

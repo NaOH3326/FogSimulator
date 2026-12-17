@@ -35,7 +35,16 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert client.get("/static/htmx.min.js").status_code == 200
 
         # Envconfig management + session form optional selection.
-        assert client.get("/envconfigs").status_code == 200
+        page = client.get("/envconfigs")
+        assert page.status_code == 200
+        assert 'id="envconfig-builder"' in page.text and 'type="range"' in page.text
+        assert 'name="fog.visibility_m"' in page.text
+        assert 'name="camera.noise_gaussian_sigma"' in page.text
+        assert 'name="imu.scale_error.5"' in page.text
+        assert "foggy_demo" in page.text and "Ideal 重置" in page.text
+        js = client.get("/static/envconfig.js")
+        assert js.status_code == 200 and "collectConfig" in js.text
+        assert "aspect-ratio: 16 / 9" in css
         env_data = {
             "schema_version": 1, "id": "foggy", "seed": 7,
             "fog": {"enabled": True, "visibility_m": 3.0},
@@ -53,6 +62,34 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
                         files={"envconfig_json": ("envconfig.json",
                                                   b'{"schema_version":1,"id":"bad","fog":{"visibility_m":-1}}',
                                                   "application/json")})
+        assert r.status_code == 400
+        # Interactive builder creates a validated envconfig from form fields.
+        mgr = app.state.manager
+        build_data = {
+            "name": "formfog", "description": "from builder", "seed": "11",
+            "fog.enabled": "1", "fog.visibility_m": "3.2",
+            "fog.fog_type": "LINEAR",
+            "fog.color_rgb.0": "210", "fog.color_rgb.1": "220",
+            "fog.color_rgb.2": "230",
+            "camera.noise_gaussian_sigma": "6", "camera.jpeg_quality_cap": "75",
+            "imu.extra_accel_noise": "0.1",
+        }
+        r = client.post("/envconfigs/create", data=build_data)
+        assert r.status_code == 303
+        assert r.headers["location"] == "/envconfigs?created=formfog"
+        built = json.loads((mgr.envconfigs_dir / "formfog.json").read_text())
+        assert built["id"] == "formfog" and built["seed"] == 11
+        assert built["fog"]["enabled"] is True and built["fog"]["visibility_m"] == 3.2
+        assert built["camera"]["noise_gaussian_sigma"] == 6.0
+        assert built["camera"]["jpeg_quality_cap"] == 75
+        r = client.get("/envconfigs?created=formfog")
+        assert r.status_code == 200 and "formfog" in r.text and "已保存" in r.text
+        r = client.post("/envconfigs/create", data=build_data)
+        assert r.status_code == 400
+        r = client.post("/envconfigs/create", data={**build_data, "overwrite": "1"})
+        assert r.status_code == 303
+        r = client.post("/envconfigs/create",
+                        data={**build_data, "name": "badform", "fog.visibility_m": "0"})
         assert r.status_code == 400
 
         mgr = app.state.manager

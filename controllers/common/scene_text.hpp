@@ -31,6 +31,8 @@ struct SceneConfig {
   double wheel_radius_m = 0.05;
   double wheel_width_m = 0.03;
   double steering_limit_rad = 0.5;
+  double wheelbase_m = 0.40;
+  double track_width_m = 0.26;
 
   int camera_w = 1280;
   int camera_h = 720;
@@ -144,6 +146,8 @@ inline SceneConfig parse_scene(const std::string& path) {
       parse_kv_doubles(t, 1, "wheel_radius", cfg.wheel_radius_m);
       parse_kv_doubles(t, 1, "wheel_width", cfg.wheel_width_m);
       parse_kv_doubles(t, 1, "steering_limit", cfg.steering_limit_rad);
+      parse_kv_doubles(t, 1, "wheelbase", cfg.wheelbase_m);
+      parse_kv_doubles(t, 1, "track", cfg.track_width_m);
     } else if (key == "camera") {
       cfg.camera_w = tok_i(t, 1);
       cfg.camera_h = tok_i(t, 2);

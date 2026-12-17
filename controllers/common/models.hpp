@@ -13,6 +13,29 @@ struct CalibrationPoint {
   double wheel_rad = 0.0;
 };
 
+struct AckermannAngles {
+  double left = 0.0;
+  double right = 0.0;
+};
+
+// Bicycle-model centre angle -> physical left/right front wheel angles.
+// Positive centre angle is a left turn; the left wheel is the inner wheel
+// and therefore turns more than the right (outer) wheel.
+inline AckermannAngles ackermann_angles(double center_rad, double wheelbase_m,
+                                        double track_width_m, double limit_rad) {
+  center_rad = std::clamp(center_rad, -limit_rad, limit_rad);
+  if (wheelbase_m <= 1e-9 || track_width_m <= 0.0 ||
+      std::fabs(center_rad) < 1e-9) {
+    return AckermannAngles{center_rad, center_rad};
+  }
+  const double turn_radius = wheelbase_m / std::tan(center_rad);
+  auto wheel = [&](double y_left) {
+    return std::clamp(std::atan(wheelbase_m / (turn_radius - y_left)),
+                      -limit_rad, limit_rad);
+  };
+  return AckermannAngles{wheel(0.5 * track_width_m), wheel(-0.5 * track_width_m)};
+}
+
 class ServoCalibration {
  public:
   std::vector<CalibrationPoint> pts;

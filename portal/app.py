@@ -29,7 +29,9 @@ from .sessions import (
     InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
     SessionNotFound,
 )
-from .envconfigs import list_envconfigs, upload_envconfig
+from .envconfigs import (
+    builder_schema, create_envconfig_from_form, list_envconfigs, upload_envconfig,
+)
 from .validation import ValidationError, valid_name
 from .vehicles import list_vehicles, upload_vehicle
 from .worlds import list_worlds, upload_world
@@ -562,18 +564,39 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             media_type="multipart/x-mixed-replace; boundary=frame")
 
     # -- envconfigs -------------------------------------------------------
-    def render_envconfigs(request: Request, error: Optional[str] = None, status: int = 200):
+    def render_envconfigs(request: Request, error: Optional[str] = None,
+                          status: int = 200, notice: Optional[str] = None):
+        items = list_envconfigs(manager.envconfigs_dir)
+        presets = {e["name"]: e["envconfig"] for e in items
+                   if e["valid"] and e.get("envconfig")}
         return TEMPLATES.TemplateResponse(
             request=request, name="envconfigs.html",
             context={**base_ctx(request),
-                     "envconfigs": list_envconfigs(manager.envconfigs_dir),
-                     "error": error}, status_code=status)
+                     "envconfigs": items,
+                     "schema": builder_schema(),
+                     "presets": presets,
+                     "error": error, "notice": notice}, status_code=status)
 
     @app.get("/envconfigs", response_class=HTMLResponse)
-    async def envconfigs_page(request: Request):
+    async def envconfigs_page(request: Request, created: str = ""):
         if (r := auth.require_login(request)) is not None:
             return r
-        return render_envconfigs(request)
+        notice = f"已保存 Envconfig: {created}" if created and valid_name(created) else None
+        return render_envconfigs(request, notice=notice)
+
+    @app.post("/envconfigs/create")
+    async def envconfigs_create(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        try:
+            dest = create_envconfig_from_form(manager.envconfigs_dir, form)
+        except ValidationError as exc:
+            return render_envconfigs(request, str(exc), 400)
+        except Exception as exc:
+            return render_envconfigs(request, f"create failed: {exc}", 500)
+        from urllib.parse import quote
+        return RedirectResponse(f"/envconfigs?created={quote(dest.stem)}", status_code=303)
 
     @app.post("/envconfigs/upload")
     async def envconfigs_upload(request: Request):

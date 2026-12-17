@@ -17,7 +17,7 @@ def test_scene_text_has_required_lines(sample_world, sample_vehicle):
         "start 0.5 2 0", "size 6 4",
         "servo_calib 3 -45 -0.5 | 0 0 | 45 0.5",
         "servo tau 0.08 max_rate 300 deadband 1 latency 0",
-        "motor tau 0.15 max_accel 2 max_speed 3 wheel_radius 0.05 wheel_width 0.03 steering_limit 0.5",
+        "motor tau 0.15 max_accel 2 max_speed 3 wheel_radius 0.05 wheel_width 0.03 steering_limit 0.5 wheelbase 0.4 track 0.26",
         "camera 1280 720 60 3",
         "camera_mount 0.12 0 0.16 0",
         "freecam 1280 720 3",
@@ -64,7 +64,14 @@ def test_world_wbt_structure(sample_world, sample_vehicle, tmp_path):
     assert "Fog {" not in wbt  # ideal envconfig has no fog node
     assert "physics Physics { density -1 mass 0.05 }" in wbt  # wheel mass field
     assert "Box { size 82.5 0.011 0.0318 }" not in wbt
-    assert "Box { size 0.0825 0.011 0.0318 }" in wbt  # visible wheel spoke marker
+    assert "Box { size 0.0825 0.011 0.0318 }" not in wbt
+    assert "Box { size 0.058 0.005 0.0318 }" in wbt  # alloy wheel spokes
+    assert "Cylinder { height 0.0306 radius 0.031 }" in wbt  # metallic rim
+    # Tech-looking body shell, glass canopy, neon accents, LiDAR puck and wing.
+    assert "emissiveColor" in wbt and "transparency 0.28" in wbt
+    assert "rotation 1 0 0 1.5708" in wbt  # vertical LiDAR puck
+    assert "rotation 0 0 1 -0.16" in wbt  # sloped hood plate
+    assert "Box { size 0.01 0.014 0.1364 }" in wbt  # thin rear light bar (not a slab)
     assert 'GPS { name "gps" }' in wbt  # gpsCoordinateSystem is on WorldInfo
     assert 'GPS { name "gps" gpsCoordinateSystem' not in wbt
     assert "boundingObject Pose {" in wbt

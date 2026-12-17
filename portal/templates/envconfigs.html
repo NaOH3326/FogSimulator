@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FogSim · Envconfigs</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/envconfig.js" defer></script>
 </head>
 <body>
 <header>
@@ -16,21 +17,114 @@
   <span class="spacer"></span>
   <span class="credit">designed by <strong>钠的水溶液</strong></span>
 </header>
-<main>
-  <h1>Envconfigs</h1>
-  <p class="hint">Environment / sensor disturbances. Starting a session without an envconfig uses the ideal world (no added disturbances).</p>
+<main class="wide">
+  <h1>Envconfigs · 扰动编辑</h1>
+  <p class="hint">不选 envconfig 时为理想世界。跑圈端到端测试用例：<code>client/examples/lap_demo.py</code>（national2025 + demo_car）；内置扰动预设 <code>foggy_demo</code> 可一键载入后拖动滑条修改。</p>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+
+  <h2>已有 Envconfig</h2>
   <table>
-    <tr><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    <tr><th>Name</th><th>Description</th><th>Summary</th><th>操作</th></tr>
     {% for e in envconfigs %}
     <tr>
-      <td>{{ e.name }}</td>
-      <td>{% if e.valid %}OK{% else %}<span class="error">{{ e.errors | join('; ') }}</span>{% endif %}</td>
-      <td>{% if e.summary %}fog={{ e.summary.fog }} (vis={{ e.summary.visibility_m }}m), cam_noise={{ e.summary.camera_noise }}, imu_noise={{ e.summary.imu_noise }}, dropout={{ e.summary.dropout }}{% endif %}</td>
+      <td><b>{{ e.name }}</b>{% if e.valid and e.summary %}<br><span class="hint">seed={{ e.summary.seed }}</span>{% endif %}</td>
+      <td>{{ e.description }}</td>
+      <td>{% if e.valid and e.summary %}
+        fog={{ e.summary.fog }}{% if e.summary.fog %} ({{ e.summary.fog_type }}, vis={{ e.summary.visibility_m }}m){% endif %},
+        exposure={{ e.summary.exposure_ev }} EV, cam_noise={{ e.summary.camera_noise }}, blur={{ e.summary.camera_blur }},
+        jpeg_cap={{ e.summary.jpeg_quality_cap }}, imu_noise={{ e.summary.imu_noise }}/{{ e.summary.imu_gyro_noise }},
+        dropout={{ e.summary.dropout }}
+      {% else %}<span class="error">{{ e.errors | join('; ') }}</span>{% endif %}</td>
+      <td><button type="button" class="small ec-load" data-name="{{ e.name }}" {% if not e.valid %}disabled{% endif %}>载入表单</button></td>
     </tr>
     {% endfor %}
   </table>
-  <h2>Upload Envconfig</h2>
+
+  <div class="section-head">
+    <h2>创建扰动 / Builder</h2>
+    <div class="ec-presets">
+      <label>载入已有
+        <select id="ec-preset">
+          <option value="">(选择 Envconfig)</option>
+          {% for e in envconfigs %}{% if e.valid %}<option value="{{ e.name }}">{{ e.name }}</option>{% endif %}{% endfor %}
+        </select>
+      </label>
+      <button type="button" id="ec-load-preset" class="small">载入</button>
+      <button type="button" id="ec-reset" class="small">Ideal 重置</button>
+    </div>
+  </div>
+  <div class="ec-layout">
+    <section class="ec-builder">
+      <form id="envconfig-builder" method="post" action="/envconfigs/create">
+        <div class="ec-meta">
+          <label>名称 (id) <input id="ec-name" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" value="my_env"></label>
+          <label>描述 <input id="ec-description" name="description" value=""></label>
+          <label>随机种子 seed <input id="ec-seed" name="seed" type="number" min="0" step="1" value="0"></label>
+          <label class="ec-check-row"><span>覆盖同名配置</span><input id="ec-overwrite" type="checkbox" name="overwrite" value="1"></label>
+        </div>
+        {% for g in schema %}
+        <fieldset class="ec-group" data-section="{{ g.section }}">
+          <legend>{{ g.title }}</legend>
+          <p class="hint">{{ g.desc }}</p>
+          {% for f in g.fields %}
+          {% set path = g.section ~ '.' ~ f.key %}
+          {% if f.kind == 'bool' %}
+          <label class="ec-field ec-check-row">
+            <span class="ec-label">{{ f.label }}</span>
+            <input type="checkbox" name="{{ path }}" data-ec-path="{{ path }}" {% if f.default %}checked{% endif %}>
+          </label>
+          {% elif f.kind == 'select' %}
+          <label class="ec-field">
+            <span class="ec-label">{{ f.label }}</span>
+            <select name="{{ path }}" data-ec-path="{{ path }}">
+              {% for opt in f.options %}<option value="{{ opt }}" {% if opt == f.default %}selected{% endif %}>{{ opt }}</option>{% endfor %}
+            </select>
+          </label>
+          {% elif f.kind == 'vec' %}
+          <div class="ec-field ec-vec">
+            <span class="ec-label">{{ f.label }}</span>
+            <div class="ec-vec-grid">
+              {% for i in range(f.n) %}
+              {% set p = path ~ '.' ~ i %}
+              {% set val = f.default[i] %}
+              <label class="ec-comp">
+                <span>{{ f.comp_labels[i] }}</span>
+                <div class="ec-pair">
+                  <input type="range" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ val }}" data-ec-number="{{ p }}" aria-label="{{ f.label }} {{ f.comp_labels[i] }}">
+                  <input type="number" name="{{ p }}" data-ec-path="{{ p }}" data-ec-kind="{{ 'int' if f.get('int') else 'float' }}" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ val }}">
+                </div>
+              </label>
+              {% endfor %}
+            </div>
+          </div>
+          {% else %}
+          {% set kind = 'int' if f.kind == 'int' else 'float' %}
+          <label class="ec-field">
+            <span class="ec-label">{{ f.label }}{% if f.unit %} <em>({{ f.unit }})</em>{% endif %}</span>
+            <div class="ec-pair">
+              <input type="range" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ f.default }}" data-ec-number="{{ path }}" aria-label="{{ f.label }}">
+              <input type="number" name="{{ path }}" data-ec-path="{{ path }}" data-ec-kind="{{ kind }}" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ f.default }}">
+            </div>
+          </label>
+          {% endif %}
+          {% endfor %}
+        </fieldset>
+        {% endfor %}
+        <div class="ec-submit">
+          <button type="submit">保存 Envconfig</button>
+          <span class="hint">保存后可在首页 Start Session 的 Envconfig 下拉框中选择。</span>
+        </div>
+      </form>
+    </section>
+    <aside class="ec-side">
+      <h2>JSON 预览</h2>
+      <pre id="ec-json-preview" class="ec-preview"></pre>
+      <p class="hint">滑条与数字框双向同步；未知/非法组合由服务器校验拒绝。</p>
+    </aside>
+  </div>
+
+  <h2>导入 / 上传 Envconfig JSON</h2>
   <form method="post" action="/envconfigs/upload" enctype="multipart/form-data" class="form-col">
     <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
     <label>envconfig.json <input type="file" name="envconfig_json" accept=".json" required></label>
@@ -38,6 +132,8 @@
     <button type="submit">Upload</button>
   </form>
 </main>
+<script id="ec-schema-data" type="application/json">{{ schema | tojson }}</script>
+<script id="ec-presets-data" type="application/json">{{ presets | tojson }}</script>
 <footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
 </body>
 </html>

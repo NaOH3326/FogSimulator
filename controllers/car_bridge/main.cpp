@@ -187,12 +187,15 @@ int main(int argc, char** argv) {
     if (!sane_input(in.right_mps)) in.right_mps = 0.0f;
 
     const double steer_rad = servo.step(in.servo_deg, dt);
+    const fogsim::AckermannAngles steer =
+        fogsim::ackermann_angles(steer_rad, scene.wheelbase_m,
+                                 scene.track_width_m, scene.steering_limit_rad);
     motor.step(in.left_mps, in.right_mps, dt);
     const double omega_l = fogsim::frames::drive_omega(motor.left_mps, scene.wheel_radius_m);
     const double omega_r = fogsim::frames::drive_omega(motor.right_mps, scene.wheel_radius_m);
 
-    wb_motor_set_position(steer_l, steer_rad);
-    wb_motor_set_position(steer_r, steer_rad);
+    wb_motor_set_position(steer_l, steer.left);
+    wb_motor_set_position(steer_r, steer.right);
     wb_motor_set_velocity(wheel_fl, omega_l);
     wb_motor_set_velocity(wheel_rl, omega_l);
     wb_motor_set_velocity(wheel_fr, omega_r);
@@ -210,12 +213,13 @@ int main(int argc, char** argv) {
       std::fprintf(stderr,
                    "[car_bridge] dbg t=%.3f gps=(%.3f,%.3f,%.3f) "
                    "rpy=(%.3f,%.3f,%.3f) acc=(%.3f,%.3f,%.3f) gyro=(%.3f,%.3f,%.3f) "
-                   "in=(%.2f,%.2f,%.2f) v=(%.3f,%.3f) steer=%.3f\n",
+                   "in=(%.2f,%.2f,%.2f) v=(%.3f,%.3f) steer=%.3f (L=%.3f R=%.3f)\n",
                    sim_t - baseline, dbg_gps[0], dbg_gps[1], dbg_gps[2],
                    dbg_rpy[0], dbg_rpy[1], dbg_rpy[2], dbg_acc[0], dbg_acc[1],
                    dbg_acc[2], dbg_gyro[0], dbg_gyro[1], dbg_gyro[2],
                    in.servo_deg, in.left_mps, in.right_mps,
-                   motor.left_mps, motor.right_mps, steer_rad);
+                   motor.left_mps, motor.right_mps, steer_rad,
+                   steer.left, steer.right);
       std::fprintf(stderr,
                    "[car_bridge] dbg motor wfl vel=%.3f target=%.2f maxvel=%.2f "
                    "maxtorque=%.2f torque=%.2f type=%d\n",
