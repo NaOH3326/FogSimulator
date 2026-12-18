@@ -28,6 +28,11 @@ services:
       FOGSIM_API_KEY: "${FOGSIM_API_KEY:-}"       # Bearer key for /api/v1/headless and /shell
       FOGSIM_MAX_HEADLESS_JOBS: "${FOGSIM_MAX_HEADLESS_JOBS:-2}"
       FOGSIM_JOB_TTL: "${FOGSIM_JOB_TTL:-3600}"
+      FOGSIM_RECORDING_FPS: "${FOGSIM_RECORDING_FPS:-15}"
+      FOGSIM_RECORDING_MAX_DURATION: "${FOGSIM_RECORDING_MAX_DURATION:-120}"
+      FOGSIM_RECORDING_MAX_BYTES: "${FOGSIM_RECORDING_MAX_BYTES:-209715200}"
+      FOGSIM_COOKIE_SECURE: "${FOGSIM_COOKIE_SECURE:-0}"   # set 1 behind HTTPS reverse proxy
+      FOGSIM_LOGIN_RATE_LIMIT: "${FOGSIM_LOGIN_RATE_LIMIT:-10}"
       # FOGSIM_PUBLIC_HOST: "192.168.1.10"   # hostname only
       # MAX_SESSIONS: "0"                    # optional soft limit (0 = unlimited)
     shm_size: "4g"         # tmpfs for /dev/shm state.bin (~24MB/session)

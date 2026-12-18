@@ -28,6 +28,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import auth, workspace
 from .gateway import GatewayServer
 from .jobs import HeadlessJobManager, JobLimitExceeded, JobNotFound
+from .recording import RecordingError
 from .sessions import (
     InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
     SessionNotFound,
@@ -170,7 +171,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             await manager.shutdown()
 
     app = FastAPI(title="FogSim", lifespan=lifespan)
-    app.add_middleware(SessionMiddleware, secret_key=secret)
+    https_only = os.environ.get("FOGSIM_COOKIE_SECURE", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+    app.add_middleware(SessionMiddleware, secret_key=secret,
+                       same_site="lax", https_only=https_only)
     app.state.manager = manager
     app.state.job_manager = job_manager
     app.state.gateway = None
@@ -198,10 +202,18 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
 
     @app.post("/login", response_class=HTMLResponse)
     async def login_post(request: Request):
+        identity = request.client.host if request.client else "unknown"
+        if not auth.login_allowed(identity):
+            return TEMPLATES.TemplateResponse(
+                request=request, name="login.html",
+                context={**base_ctx(request), "error": "Too many login attempts; try later"},
+                status_code=429)
         form = await request.form()
         if auth.check_password(str(form.get("password", ""))):
+            auth.login_succeeded(identity)
             request.session["auth"] = True
             return RedirectResponse("/", status_code=303)
+        auth.login_failed(identity)
         return TEMPLATES.TemplateResponse(
             request=request, name="login.html",
             context={**base_ctx(request), "error": "Wrong password"}, status_code=401)
@@ -236,7 +248,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         return RedirectResponse(f"/s/{row['id']}", status_code=303)
 
     def session_page_ctx(request: Request, row: Dict[str, Any]):
-        return {**base_ctx(request), "row": row, "sid": row["id"]}
+        sid = row["id"]
+        return {**base_ctx(request), "row": row, "sid": sid,
+                "recordings": manager.recording.list(sid),
+                "recording_active": bool(manager.recording.active(sid))}
 
     @app.get("/s/{sid}", response_class=HTMLResponse)
     async def session_page(request: Request, sid: str):
@@ -464,6 +479,55 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             return JSONResponse({"error": "session not found"}, status_code=404)
         return JSONResponse(manager.program_info(sid) or {"sid": sid, "status": "idle"})
 
+    @app.post("/s/{sid}/recordings/start")
+    async def recording_start(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            await asyncio.to_thread(manager.recording.start, sid)
+        except SessionNotFound:
+            return HTMLResponse("no active session", status_code=404)
+        except RecordingError as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=409)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
+
+    @app.post("/s/{sid}/recordings/stop")
+    async def recording_stop(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            await asyncio.to_thread(manager.recording.stop, sid)
+        except Exception as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=500)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
+
+    @app.get("/s/{sid}/recordings")
+    async def recordings_list(request: Request, sid: str):
+        if not auth.is_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        row = manager.get_by_sid(sid)
+        if row is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        return JSONResponse({
+            "sid": sid,
+            "active": manager.recording.active(sid),
+            "recordings": manager.recording.list(sid),
+        })
+
+    @app.get("/s/{sid}/recordings/{name}")
+    async def recording_download(request: Request, sid: str, name: str):
+        if not auth.is_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if not name.endswith(".mp4") or Path(name).name != name or not valid_name(name):
+            return HTMLResponse("invalid recording name", status_code=404)
+        row = manager.get_by_sid(sid)
+        if row is None:
+            return HTMLResponse("session not found", status_code=404)
+        path = manager.session_dir(sid) / "recordings" / name
+        if not path.is_file():
+            return HTMLResponse("recording not found", status_code=404)
+        return FileResponse(str(path), media_type="video/mp4", filename=name)
+
     @app.post("/s/{sid}/upload")
     async def session_upload(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
@@ -494,6 +558,9 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                 await asyncio.to_thread(manager.start_program, sid)
             else:
                 manager._append_shell(sid, f"[upload] compile failed: {result.get('status')}")
+                await asyncio.to_thread(
+                    manager.halt_simulation, sid, "idle",
+                    f"compile {result.get('status')}")
         except ValidationError as exc:
             return HTMLResponse(f"upload rejected: {html.escape(str(exc))}", status_code=400)
         except SessionNotFound:
@@ -510,6 +577,10 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             result = await asyncio.to_thread(manager.compile_sid, sid)
             if result.get("ok"):
                 await asyncio.to_thread(manager.start_program, sid)
+            else:
+                await asyncio.to_thread(
+                    manager.halt_simulation, sid, "idle",
+                    f"compile {result.get('status')}")
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except InvalidSessionState as exc:

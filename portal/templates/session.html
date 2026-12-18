@@ -51,12 +51,28 @@
       <span class="hint">编译成功后自动运行；输出见 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a> 与 <a href="/s/{{ sid }}/shell">shell</a></span>
     </form>
   </details>
+  <details class="collapsible" id="shell-panel" open>
+    <summary>只读 Shell</summary>
+    <pre id="shell-view" class="shell-view" data-sid="{{ sid }}">loading…</pre>
+  </details>
   <div class="actions">
     <form method="post" action="/s/{{ sid }}/pause" class="inline"><button>Pause</button></form>
     <form method="post" action="/s/{{ sid }}/resume" class="inline"><button>Resume</button></form>
     <form method="post" action="/s/{{ sid }}/reset" class="inline"><button>Reset</button></form>
+    <form method="post" action="/s/{{ sid }}/recordings/start" class="inline"><button>Start Recording</button></form>
+    <form method="post" action="/s/{{ sid }}/recordings/stop" class="inline"><button>Stop Recording</button></form>
     <form method="post" action="/s/{{ sid }}/stop" class="inline"><button class="danger">Stop</button></form>
   </div>
+  {% if recordings %}
+  <div class="meta">
+    <span class="chip"><b>Recordings</b>
+      {% for rec in recordings %}
+      <a href="{{ rec.url }}">{{ rec.name }}</a>
+      <span>({{ rec.status }}, {{ rec.frames }}f, {{ rec.bytes }}B)</span>
+      {% endfor %}
+    </span>
+  </div>
+  {% endif %}
   <div class="views">
     <section class="view-card">
       <div class="view-head">

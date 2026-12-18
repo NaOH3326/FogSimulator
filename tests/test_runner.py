@@ -165,6 +165,8 @@ def test_manager_auto_run_program_and_shell(manager, gateway, monkeypatch, sdk_d
     assert "=== compile (ok) ===" in shell
     assert "program-started" in shell and "program-done" in shell
     assert "[run ok]" in shell
+    assert "[simulation] stopped: idle" in shell
+    assert manager.get_by_sid(sid)["status"] == "idle"
     assert manager.stop_program(sid) is False
 
     manager.upload_workspace(sid, b"int main(void) { bad syntax }\n", "bad.c")

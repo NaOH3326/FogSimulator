@@ -430,8 +430,8 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [x] 进入 session 自动启动仿真；
 - [x] 上传成功后自动编译并运行；
 - [x] 运行沙箱只挂载 `api.sock`；
-- [ ] 编译错误、程序崩溃、超时后的清理状态机（目前停止程序、保留日志/shell，仿真暂不自动停机）；
-- [ ] 停止仿真但保留只读终端；
+- [x] 编译错误、程序崩溃、超时后的清理状态机（停止程序/仿真并保留日志与只读 shell，状态回到 idle 可重新上传）；
+- [x] 停止仿真但保留只读终端/日志；
 - [x] 重新上传覆盖 workspace 并自动重新编译/重启；
 - [x] 进程组、孤儿进程和退出 session 全量清理；
 - [x] `controller.log` 捕获和展示。
@@ -445,7 +445,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [x] 将 session shell（编译日志、用户 stdout/stderr、服务端提示）通过 HTTP 暴露给 agent；
 - [x] 快速失败：编译错误/程序崩溃立即返回 shell/日志；
 - [x] job 结果 TTL 和磁盘清理；
-- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程（示例已加入 `examples/headless_agent.py`；待真实 Webots 容器端到端验证）。
+- [x] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程（`examples/headless_agent.py`；已在真实 Webots + nsjail 容器验证用户程序连接 api.sock 并通过 HTTP 读取 shell）。
 
 ### 阶段 3.6：外部板卡远程接入
 
@@ -456,27 +456,26 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 4：只读 Shell 与会话页面
 
-- [ ] Dockerfile 增加 ttyd；
-- [ ] session 级只读 ttyd 生命周期；
-- [ ] FastAPI HTTP/WebSocket 反向代理和鉴权；
-- [ ] 只读终端与 Algo View 并排布局；
-- [ ] 服务端向终端的提示/日志推送；
-- [ ] 刷新新开 shell，不做持久化。
+- [x] 输出型只读 shell：`shell.log` 记录编译日志、程序 stdout/stderr 和服务端提示；
+- [x] FastAPI `GET /s/<sid>/shell` HTTP 文本接口（登录态或 Bearer API key）；
+- [x] 会话页只读 Shell 面板自动刷新，与 agent 通过 HTTP 读取到同一份内容；
+- [x] 刷新重连读取最新文本，不做持久化/不接受键盘输入；
+- [ ] ttyd/PTY 接入（当前输出型 shell 已满足只读与 agent 读取需求，列为可选）。
 
 ### 阶段 5：录像
 
-- [ ] Dockerfile 增加 FFmpeg；
-- [ ] 从共享内存帧录制 Camera View；
-- [ ] 录像开始/停止、下载、大小/时长限制；
-- [ ] 退出 session 时清理录像。
+- [x] Dockerfile 增加 FFmpeg；
+- [x] 从共享内存帧录制 Camera View；
+- [x] 录像开始/停止、页面下载、JSON 列表、帧率/时长/大小限制；
+- [x] 停止/失败/退出 session 时结束录像，删除 session 时清理录像。
 
 ### 阶段 6：公网安全、测试与部署
 
-- [ ] HTTPS 反向代理与登录限流；
-- [ ] 强密码配置和 cookie 安全选项；
-- [ ] 更新现有测试并增加 UDS/编译/清理/日志测试；
-- [ ] 在目标机器上验证 H350 硬件渲染和并发会话；
-- [ ] 更新各模块 README 和运行文档。
+- [ ] HTTPS 反向代理部署示例（Caddy/Nginx；登录限流已实现，反向代理配置待纳入仓库）；
+- [x] 登录失败限流（`FOGSIM_LOGIN_RATE_LIMIT` / 窗口 300s）与 `SameSite=Lax` / `HttpOnly` / `FOGSIM_COOKIE_SECURE` Cookie 选项；
+- [x] 更新现有测试并增加 UDS/编译/运行/录像/日志/清理/headless 测试；
+- [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前容器为 software 渲染回退）；
+- [x] 更新各模块 README 和运行文档。
 
 ## 13. 待确认与风险
 

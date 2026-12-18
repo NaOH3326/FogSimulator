@@ -5,6 +5,9 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+import threading
+import time
+from typing import Dict, List
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
@@ -19,6 +22,54 @@ def shared_password() -> str:
 
 def session_secret() -> str:
     return os.environ.get("FOGSIM_SECRET") or secrets.token_hex(32)
+
+
+_LOGIN_FAILURES: Dict[str, List[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+
+
+def _login_limit() -> int:
+    try:
+        value = int(os.environ.get("FOGSIM_LOGIN_RATE_LIMIT", "") or 10)
+    except Exception:
+        return 10
+    return max(1, value)
+
+
+def _login_window() -> float:
+    try:
+        value = float(os.environ.get("FOGSIM_LOGIN_RATE_WINDOW", "") or 300.0)
+    except Exception:
+        return 300.0
+    return max(1.0, value)
+
+
+def login_allowed(identity: str) -> bool:
+    now = time.monotonic()
+    window = _login_window()
+    with _LOGIN_LOCK:
+        times = [t for t in _LOGIN_FAILURES.get(identity, []) if now - t < window]
+        _LOGIN_FAILURES[identity] = times
+        return len(times) < _login_limit()
+
+
+def login_failed(identity: str) -> None:
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        times = [t for t in _LOGIN_FAILURES.get(identity, [])
+                 if now - t < _login_window()]
+        times.append(now)
+        _LOGIN_FAILURES[identity] = times
+
+
+def login_succeeded(identity: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILURES.pop(identity, None)
+
+
+def clear_login_failures() -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILURES.clear()
 
 
 def check_password(password: str) -> bool:

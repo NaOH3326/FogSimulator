@@ -1,6 +1,6 @@
 # docker/ — 镜像与部署
 
-这个目录包含 Webots 环境的 Dockerfile、入口脚本、SDK 预编译脚本、控制器编译脚本和离线资源缓存。镜像内同时提供 GCC/G++、Make、CMake、Ninja、nsjail 和 bubblewrap；用户 SDK 预编译到 `/opt/fogsim/{include,lib,python}`。
+这个目录包含 Webots 环境的 Dockerfile、入口脚本、SDK 预编译脚本、控制器编译脚本和离线资源缓存。镜像内同时提供 GCC/G++、Make、CMake、Ninja、nsjail、bubblewrap 和 FFmpeg；用户 SDK 预编译到 `/opt/fogsim/{include,lib,python}`。
 
 ## 启动
 
@@ -46,6 +46,11 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | `FOGSIM_MAX_HEADLESS_JOBS` | 同时运行的 headless 任务上限 | `2` |
 | `FOGSIM_JOB_TTL` | headless 任务结果保留时间（秒） | `3600` |
 | `FOGSIM_HEADLESS_RATE_LIMIT` | 每身份每分钟提交任务上限 | `60` |
+| `FOGSIM_RECORDING_FPS` | Camera View 录像帧率 | `15` |
+| `FOGSIM_RECORDING_MAX_DURATION` | 单次录像最长秒数 | `120` |
+| `FOGSIM_RECORDING_MAX_BYTES` | 单个录像文件大小上限 | `209715200` |
+| `FOGSIM_COOKIE_SECURE` | HTTPS 反向代理后设为 `1`，Cookie 仅走 HTTPS | `0` |
+| `FOGSIM_LOGIN_RATE_LIMIT` | 单 IP 登录失败次数上限（窗口 300 秒） | `10` |
 | `FOGSIM_SDK_DIR` | 预编译 SDK 的安装前缀 | `/opt/fogsim` |
 | `FOGSIM_SANDBOX` | 编译沙箱后端：`auto`、`nsjail`、`bwrap` 或 `local`（仅开发/测试） | `auto` |
 | `FOGSIM_COMPILE_TIMEOUT` | 编译墙钟超时（秒） | `30` |

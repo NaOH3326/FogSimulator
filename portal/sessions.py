@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import buffers, compiler, envconfigs, runner, workspace
+from . import buffers, compiler, envconfigs, recording, runner, workspace
 from .validation import ValidationError
 from .vehicles import validate_vehicle_file
 from .worlds import validate_vehicle_fits_world, validate_world_dir
@@ -111,6 +111,7 @@ class SessionManager:
         self._programs: Dict[str, _ProgramState] = {}
         self._program_mu = threading.Lock()
         self._shell_mu = threading.Lock()
+        self.recording = recording.RecordingManager(self)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -511,19 +512,85 @@ class SessionManager:
         return payload
 
     def _program_thread_main(self, sid: str, state: _ProgramState) -> None:
+        result: Optional[Dict[str, Any]] = None
         try:
-            self._execute_program(sid, state)
+            result = self._execute_program(sid, state)
         finally:
             with self._program_mu:
                 if self._programs.get(sid) is state:
                     self._programs.pop(sid, None)
+        if result is not None and result.get("status") != "stopped":
+            try:
+                self.halt_simulation(
+                    sid, "idle", f"program {result.get('status')}")
+            except Exception:
+                pass
+
+    def halt_simulation(self, sid: str, final_status: str = "idle",
+                        message: Optional[str] = None,
+                        wait_worker: float = 5.0,
+                        term_wait: float = 1.5) -> Dict[str, Any]:
+        """Stop Webots/worker while keeping the session, workspace and logs."""
+        row = self.get_by_sid(sid)
+        if row is None:
+            raise SessionNotFound("session not found")
+        if row["status"] in ("stopped", "failed"):
+            return row
+        if row["status"] == final_status:
+            return row
+        try:
+            self.recording.stop(sid, timeout=3.0)
+        except Exception:
+            pass
+        try:
+            buf = self._open_buffer(sid)
+            if buf is not None:
+                buf.set_stop_flag(1)
+        except Exception:
+            pass
+        pid = row.get("worker_pid") or row.get("pgid")
+        proc = self._active_procs.get(sid)
+        real_proc = proc if isinstance(proc, subprocess.Popen) else None
+        if real_proc is not None and real_proc.poll() is None:
+            deadline = time.monotonic() + max(0.0, wait_worker)
+            while time.monotonic() < deadline and real_proc.poll() is None:
+                time.sleep(0.05)
+            if real_proc.poll() is None:
+                self._killpg(pid, signal.SIGTERM)
+                deadline2 = time.monotonic() + max(0.0, term_wait)
+                while time.monotonic() < deadline2 and real_proc.poll() is None:
+                    time.sleep(0.05)
+            if real_proc.poll() is None:
+                self._killpg(pid, signal.SIGKILL)
+                try:
+                    real_proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+        elif pid and Path(f"/proc/{int(pid)}").exists():
+            self._killpg(pid, signal.SIGTERM)
+            deadline = time.monotonic() + max(0.0, term_wait)
+            while time.monotonic() < deadline and Path(f"/proc/{int(pid)}").exists():
+                time.sleep(0.05)
+            if Path(f"/proc/{int(pid)}").exists():
+                self._killpg(pid, signal.SIGKILL)
+        self._active_procs.pop(sid, None)
+        self._cleanup_shm(sid)
+        if hasattr(self, "_stall_track"):
+            self._stall_track.pop(sid, None)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET status=?, pgid=NULL, worker_pid=NULL, "
+                "stopped_at=?, message=? WHERE id=?",
+                (final_status, utc_now(), message, sid))
+        self._append_shell(
+            sid, f"[simulation] stopped: {final_status}"
+            + (f" ({message})" if message else ""))
+        return self.get_by_sid(sid)
 
     def _program_run_command(self, sid: str) -> str:
         row = self.get_active_by_sid(sid)
         if row is None:
             raise SessionNotFound("no active session")
-        if row["status"] in ("preparing", "idle"):
-            self.start_simulation(sid)
         ws = self.workspace_dir(sid)
         if not ws.is_dir():
             raise InvalidSessionState("workspace is empty; upload code first")
@@ -536,6 +603,8 @@ class SessionManager:
             raise InvalidSessionState(f"invalid build metadata: {exc}")
         if not build.get("ok") or not build.get("run_command"):
             raise InvalidSessionState("last compile failed; compile first")
+        if row["status"] in ("preparing", "idle"):
+            self.start_simulation(sid)
         return str(build["run_command"])
 
     def start_program(self, sid: str, timeout_s: Optional[float] = None) -> Dict[str, Any]:
@@ -808,6 +877,10 @@ class SessionManager:
     def _fail_session(self, row: Dict[str, Any], message: str) -> None:
         sid = row["id"]
         self.stop_program(sid, wait=False)
+        try:
+            self.recording.stop(sid, timeout=2.0)
+        except Exception:
+            pass
         self._update_status(sid, "failed", ("starting", "running", "paused", "stopping",
                                             "preparing", "idle"),
                             message=message, stopped_at=utc_now())
@@ -909,6 +982,7 @@ class SessionManager:
         if row["status"] in ("stopped", "failed"):
             return row
         self.stop_program(sid, wait=False)
+        await asyncio.to_thread(self.recording.stop, sid)
         updated = self._update_status(
             sid, "stopping", ("starting", "running", "paused", "preparing", "idle"))
         if not updated:
@@ -1082,6 +1156,10 @@ class SessionManager:
         if row["status"] in ACTIVE_STATUSES:
             raise InvalidSessionState(f"session is {row['status']}; stop it before deleting")
         self.stop_program(sid, wait=True)
+        try:
+            self.recording.stop(sid)
+        except Exception:
+            pass
         proc = self._active_procs.pop(sid, None)
         if proc is not None:
             try:
@@ -1158,6 +1236,7 @@ class SessionManager:
 
     async def shutdown(self) -> None:
         self._stopping = True
+        await asyncio.to_thread(self.recording.stop_all)
         for sid in list(self._programs):
             await asyncio.to_thread(self.stop_program, sid, True)
         if self._monitor_task is not None:

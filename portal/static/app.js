@@ -75,6 +75,30 @@
   }, { passive: false });
 })();
 
+// Read-only session shell text (same content exposed to agents via HTTP).
+(function () {
+  const root = document.getElementById("shell-view");
+  if (!root) return;
+  const sid = root.dataset.sid;
+  let timer = null;
+  async function poll() {
+    try {
+      const r = await fetch(`/s/${encodeURIComponent(sid)}/shell`, { cache: "no-store" });
+      if (!r.ok) return;
+      const text = await r.text();
+      if (text !== root.textContent) {
+        const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 24;
+        root.textContent = text || "(empty)";
+        if (atBottom) root.scrollTop = root.scrollHeight;
+      }
+    } catch (e) {
+      // keep the last visible content
+    }
+  }
+  poll();
+  timer = setInterval(poll, 1000);
+})();
+
 // Lower-controller algo view: poll /user/state and overlay NO SIGNAL on loss.
 (function () {
   const root = document.getElementById("algo-view");
