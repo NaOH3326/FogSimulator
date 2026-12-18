@@ -1,21 +1,36 @@
 {
   "schema_version": 1,
   "id": "national2025",
+  "description": "2025 全国大学生智能车竞赛完全模型组预赛完整赛道（环岛、停车区、充电停车场、障碍）",
   "track": {
     "image": "track.png",
     "width_m": 7.416,
     "height_m": 5.235,
+    "lane_width_m": 0.45,
     "start": {
-      "x": 2.76,
-      "y": 0.62,
+      "x": 1.867,
+      "y": 0.236,
       "yaw_rad": 3.141593
     },
     "finish": {
-      "x": 2.76,
-      "y": 0.62,
+      "x": 1.867,
+      "y": 0.236,
       "radius_m": 0.25
     },
     "fog_polygons": []
   },
-  "obstacles": []
+  "obstacles": [
+    {
+      "id": "obstacle_box",
+      "type": "box",
+      "x": 5.742,
+      "y": 3.635,
+      "size_m": [
+        0.14,
+        0.24,
+        0.15
+      ],
+      "yaw_rad": 0.0
+    }
+  ]
 }

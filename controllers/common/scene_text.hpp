@@ -20,28 +20,30 @@ struct SceneConfig {
   double width_m = 6.0, height_m = 4.0;
 
   std::vector<std::pair<double, double>> servo_calib;  // (servo_deg, wheel_rad)
-  double servo_tau = 0.08;
+  double servo_tau = 0.0;
   double servo_max_rate_deg_s = 300.0;
-  double servo_deadband_deg = 1.0;
+  double servo_deadband_deg = 0.0;
   double servo_latency_s = 0.0;
+  double servo_refresh_hz = 50.0;
+  double servo_load_rate_drop = 0.0;
 
-  double motor_tau = 0.15;
-  double motor_max_accel_mps2 = 2.0;
+  double motor_tau = 0.08;
+  double motor_max_accel_mps2 = 3.0;
   double motor_max_speed_mps = 3.0;
-  double wheel_radius_m = 0.05;
-  double wheel_width_m = 0.03;
-  double steering_limit_rad = 0.5;
-  double wheelbase_m = 0.40;
-  double track_width_m = 0.26;
+  double wheel_radius_m = 0.032;
+  double wheel_width_m = 0.027;
+  double steering_limit_rad = 0.6;
+  double wheelbase_m = 0.132;
+  double track_width_m = 0.153;
 
   int camera_w = 1280;
   int camera_h = 720;
-  double camera_fov_deg = 60.0;
+  double camera_fov_deg = 120.0;
   int camera_sample_steps = 3;
-  double camera_mount_x = 0.12;
+  double camera_mount_x = 0.085;
   double camera_mount_y = 0.0;
-  double camera_mount_z = 0.16;
-  double camera_mount_pitch_deg = 0.0;
+  double camera_mount_z = 0.20;
+  double camera_mount_pitch_deg = -5.0;
 
   int freecam_w = 1280;
   int freecam_h = 720;
@@ -139,6 +141,8 @@ inline SceneConfig parse_scene(const std::string& path) {
       parse_kv_doubles(t, 1, "max_rate", cfg.servo_max_rate_deg_s);
       parse_kv_doubles(t, 1, "deadband", cfg.servo_deadband_deg);
       parse_kv_doubles(t, 1, "latency", cfg.servo_latency_s);
+      parse_kv_doubles(t, 1, "refresh", cfg.servo_refresh_hz);
+      parse_kv_doubles(t, 1, "load", cfg.servo_load_rate_drop);
     } else if (key == "motor") {
       parse_kv_doubles(t, 1, "tau", cfg.motor_tau);
       parse_kv_doubles(t, 1, "max_accel", cfg.motor_max_accel_mps2);

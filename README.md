@@ -4,7 +4,7 @@ FogSim 是一个基于 Webots 的雾天智能车仿真平台：浏览器里启�
 
 > designed by **钠的水溶液**
 
-本仓库同时内置一张按 2025 全国大学生智能车竞赛完全模型组预赛赛道简化的演示赛道（`national2025`，环岛已简化/删除）以及一个可直接调用 API 跑完一圈的独立演示程序。
+本仓库内置按 2025 全国大学生智能车竞赛完全模型组预赛官方图构建的完整赛道（`national2025`，7.416 m × 5.235 m，含 4 个环岛/回路、斜向停车区、充电停车场、临时停车区与障碍物）以及 Python / C99 两个可直接调用 API 的独立演示程序。
 
 ---
 
@@ -46,7 +46,7 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 | `FOGSIM_API_HOST_PORT` | 宿主机映射到容器 31000 的端口 | `31000` |
 | `WEBOTS_MODE` | `realtime` / `fast` | `realtime` |
 | `MAX_SESSIONS` | 并发会话软上限，0 不限 | `0` |
-| `FOGSIM_START_TIMEOUT` | 会话启动超时（秒） | `45` |
+| `FOGSIM_START_TIMEOUT` | 会话启动超时（秒；软件渲染启动可能需 10–35 s） | `120` |
 | `FOGSIM_UID` / `FOGSIM_GID` | 容器内运行身份/数据属主 | `1000` |
 | `FOGSIM_RENDERER` | `auto` / `hardware` / `software`（无 GPU 自动回退） | `auto` |
 | `FOGSIM_MJPEG_QUALITY` | Web MJPEG 质量（1..100；相机还受 envconfig cap 限制） | `88` |
@@ -76,21 +76,37 @@ data/
 
 最小示例：6.0 m × 4.0 m 直线/弯道，带两个障碍物，适合快速验证接口；旧 `track.fog_polygons` 字段保留仅为兼容旧文件，不再产生相机白块（雾请用 envconfig）。
 
-### 2.2 `national2025`（按 2025 智能车预赛赛道简化）
+### 2.2 `national2025`（2025 完全模型组预赛完整赛道）
 
-- 尺寸：`7.416 m × 5.235 m`，赛道中心线宽 `0.50 m`，总长约 17.5 m。
-- 按原图保留了：底部起跑/斑马线直道、左下弯与左侧斜向爬升、顶部左大弯、中部内凹谷、右侧回环、右下/中下波浪弯。
-- **环岛、停车区、充电停车场等复杂分支已删除或简化**，所有圆角半径 ≥ 0.82 m，适配 `demo_car`（轴距 0.40 m，最大前轮转角 0.50 rad）。
-- `track.png`：浅灰路面（~205）+ 深色边界线（~35）+ 起终点黑白格斑马线；图像上方 = 2D 世界 +y，右方 = 2D 世界 +x。
+- 尺寸：场地与路面外沿严格按 `7.416 m × 5.235 m`；路面宽度按官方图测得 `0.45 m`（两侧粗边界线中心距）；完整道路网（含支路/环岛）铺装面积约 `16.75 m²`，总长按 58 件套官方图约 `42.0 m`。
+- 平台外延：赛道纹理外围再延伸 `2.0 m` 的连续地面（视觉与碰撞体均为 `11.416 m × 9.235 m`），避免赛道边沿紧贴虚空/天空干扰图像识别；Free View 仍以赛道区域为主要视野。
+- 几何来源：`worlds_sample/national2025/layout_reference.png` 为官方 58 件套预赛赛道图（2000×1366）；`tools/gen_track.py` 自动提取粗黑边界线围成的完整可行驶区域并生成干净纹理，保留原图所有复杂元素：
+  - 3 个圆形环岛/回路（左下、中下、右下，R50/R60 圆环转接片）+ 斜向停车区三角岛（共 4 个 off-track 小岛）；
+  - 左侧蛇形弯与顶部直道（3×L100 + L69.8）；
+  - 斜向停车区分支、顶部充电停车场、右侧临时停车区；
+  - 右侧竖道上的 **障碍物**（box `0.14 × 0.24 × 0.15 m`，位于 `(5.742, 3.635)`，贴近左边界，右侧留出约 0.31 m 通道）。
+- 起点/斑马线位于底部直道 `(1.867, 0.236)`，车头朝西（`yaw=π`）；方向与官方图一致。
+- **完整复杂路线**：`worlds_sample/national2025/route.json`（及 C 头文件 `client/examples/national2025_route.h`）是由 `tools/gen_route.py` 以距离变换加权 A* 生成的闭合路线，全长约 `39.20 m`：依次经过底部直道 → **左下环岛**（顺时针完整绕岛 360°，从直道与圆环的切点进出，轨迹在切点自相交）→ 左侧蛇形弯/顶部直道 → 顶部外圈 R50-90（不抄停车区斜道） → 右侧高架蛇形与障碍物右侧绕行（+0.050 m 偏移） → **右下环岛**（逆时针完整绕岛 360°，同切点进出、轨迹在切点自相交） → 中下交叉回路（按车道中线直行通过：入口引道 → 环岛 → 出口引道，两条对角引道在 X 处交叉、轨迹自相交） → 底部直道回到斑马线。
+- `track.png`：浅灰路面（~205）+ 深色边界线（~35）+ 起终点黑白格斑马线；图像上方 = 2D 世界 +y，右方 = 2D 世界 +x。静态障碍由 `world.json` 的 `obstacles` 生成 Webots 3D 实体，纹理中对应位置保持连续路面。
 - 生成脚本可复现/调整：
 
 ```bash
 python3 tools/gen_track.py --write
+# 读取 worlds_sample/national2025/layout_reference.png
 # 输出 worlds_sample/national2025/{track.png,world.json}
+python3 tools/gen_route.py --write
+# 输出 worlds_sample/national2025/route.json
+# 与 client/examples/national2025_route.h
 ```
 
-### 2.3 `demo_car`
+### 2.3 `demo_car`（逐飞 C1 车模尺寸）
 
+- **C1 车模实际尺寸**：整车约 `长 200 mm × 宽 180 mm × 高 80 mm`；轮胎直径 `64 mm`、宽 `27 mm`。配置取轴距 `0.132 m`、轮距 `0.153 m`（外侧加 27 mm 轮宽正好 180 mm）、底盘盒 `0.160 × 0.120 × 0.060 m`、离地间隙 `0.020 m`、整备质量 `0.65 kg`。
+- **负压抓地假设**：`tire_friction = 10.0`（近似不打滑），电机 `max_accel = 3.0 m/s²`、`max_speed = 3.0 m/s`；`car_bridge` 按阿克曼几何把前轮滚动速度修正为 `后轮速度 / cos(前轮转角)`，避免高抓地时四轮互相卡滞。
+- **舵机模型（线性 + 50 Hz 刷新）**：`tau_s = 0`、`deadband_deg = 0`、空载 `max_rate_deg_s = 300`（`0.2 s / 60°`；负载下的 0.4 s/60° 不再使用）、刷新率 `50 Hz`（`car_bridge` 每 20 ms 采样一次目标，按 6°/20 ms 线性移动），Webots 转向关节扭矩按 `20 kgf·cm ≈ 1.96 N·m` 设置。
+- **当前默认速度**：巡航 `2.0 m/s`、弯道横向加速度上限 `12.0 m/s²`。
+- **舵机映射（估计）**：`±45°` 舵机角映射到中心前轮转角 `±0.45 rad`；阿克曼内轮最大约 `0.59 rad`，逐轮限幅 `steering_limit_rad = 0.60 rad`。
+- **相机**：水平 **FOV 120°**，安装高度 **0.20 m**（`z=0.20`），前伸 `x=0.085 m`，向下俯仰 `-5°`（`pitch_deg=-5`，约定正值抬头），分辨率 1280×720@**50fps**（100 Hz 基础步长下 `sample_steps=2`，实际 50 Hz 采样）。
 - **科技感外观模型**：石墨色底盘、金属蓝装甲壳、半透明座舱、青色 LED 灯带（前灯/侧裙/尾灯）、车顶 LiDAR 转塔、后扰流板、相机吊舱，以及金属轮辋 + 霓虹轮毂 + 合金辐条车轮（全部为纯视觉几何，不改变碰撞/质量/转动惯量）。
 - **前轮阿克曼转向**：前轮为 `Hinge2Joint`（绕 +Y 转向 + 绕 +Z 滚动），后轮为 `HingeJoint`；`car_bridge` 将舵机模型给出的中心转角按轴距/轮距换算成左右前轮不同转角（内轮转得更多，负方向盘对称），`scene.txt` 的 `motor` 行携带 `wheelbase`/`track`，`steering_limit` 逐轮限幅。四轮均有 `RotationalMotor`。
 
@@ -176,24 +192,40 @@ python3 client/examples/lap_demo.py <host> 31000 <token>
 可选参数：
 
 ```text
---speed MPS       目标速度，默认 0.55 m/s（弯道自动减速）
---max-servo DEG   舵机限幅，默认 40°
---timeout SEC     超时，默认 90 s
---debug           打印每帧诊断（cx / err / servo / finish score）
+--speed MPS           目标速度，默认 2.0 m/s（弯道按曲率 + 制动距离预瞄自动减速）
+--lateral-accel MPS2  弯道横向加速度上限，默认 12.0（负压抓地假设）
+--max-servo DEG       舵机限幅，默认 45°
+--timeout SEC         超时，默认 60 s
+--no-proc             关闭 PUT_PROC 调试叠图回传（Algo View）
+--proc-every N       每 N 帧推一次 PUT_PROC，默认 1（≈50 Hz）
+--debug               打印每帧诊断（cx / err / servo / finish score）
 ```
 
 工作方式：
 
-1. 对解码后的相机 RGB 画面做颜色分层：路面灰蓝（RGB≈166,173,181）、赛道外亮灰（≈186,193,201）、深色边界线（<120）。
-2. 在画面下半部按行找最长路面带并取中点，按“越远行权重越大”加权得到带前视的横向误差；误差经 PD 映射到 `servo_deg`，弯道降速。
-3. 检测起终点斑马线：赛道内部出现大比例深色条块时判定过线；启动先驶离起点后进入待触发状态，再次检测到斑马线即完成一圈并自动停车。
-4. 实测在 `national2025` + `demo_car` 上约 35 s 完成一圈（默认参数）。
+1. 在 120° 广角相机画面下半部逐行检测深色赛道边界线，沿边界法线向内偏移半个路宽（0.45 m）求出中心线采样点，投影到车身坐标系。
+2. 用 IMU `gz` 积分航向、电机模型估计轮速维护短滑窗 `PathMap`；RANSAC 圆/直线拟合得到局部曲率、航向误差和横向偏差，Stanley + 曲率前馈 + 偏航阻尼 + 转向低通控制转向，并按制动距离预瞄降速；弯道视觉遮挡时保持上次曲率。
+3. 检测起终点斑马线：启动驶离起点后再次检测到斑马线并继续通过 0.45 m 即完成一圈并自动停车。
+4. 默认每帧通过 `PUT_PROC` 推送 320×180 调试叠图到 Web Algo View（边界中心线、地图点、目标点与状态 HUD），随 50 Hz 相机刷新；`--proc-every` 可降低回传频率。
+5. C99 版本 `client/examples/lap_demo.c` 无 OpenCV/numpy 依赖，单帧视觉分析约 `2.2 ms`；**默认使用内嵌的完整复杂路线**（`national2025_route.h`，基于 IMU/编码器里程计位姿投影 + 路线上曲率/航向/横向误差控制 + 曲率预瞄降速；弯道等效横向加速度上限按 5 m/s² 保守限制），并用相机斑马线检测做终点判定（仅在走完 85% 路线后才接受终点，避免充电停车场/障碍线条误触发）。加 `--local` 可退回相机局部中心线跟踪。C 版本请求 640×360 灰度 `CAM_INIT`，暂不回传 `PUT_PROC`：
+
+```bash
+gcc -O2 -std=c99 -Wall -Wextra client/examples/lap_demo.c -o lap_demo -lm
+# 默认完整复杂路线（约 39.2 m，2 个环岛整圈 + 中下交叉回路 + 蛇形 + 障碍绕行）
+./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
+# 旧版局部相机跟踪
+./lap_demo <host> 31000 <token> --local --speed 1.5 --timeout 30
+```
+
+6. 实测（真实 Webots，理想环境，软件渲染）：
+   - C 默认完整复杂路线 `--speed 2.0` 一圈约 `26 s`（路线 `39.20 m`，含左下/右下环岛各一整圈、中下交叉回路、停车区外圈、右侧蛇形与障碍右侧偏移），`LAP COMPLETE` 正常触发；
+   - `--local` 或 Python `lap_demo.py` 仍是局部中心线跟踪，在交叉口会按局部中心线自然选路（约 11–13 s 的短路，不覆盖完整 39.2 m 路线）。
 
 操作步骤：
 
 1. Web 页面用 `world=national2025`、`vehicle=demo_car`、token（例如 `lapdemo`）启动会话，等待 `running`；Envconfig 留空为理想世界，选择 `foggy_demo` 可测试雾/噪声/模糊下的跑圈。
 2. 运行上面的命令（容器部署时 host 填 `127.0.0.1`，端口 31000）。
-3. 看到 `LAP COMPLETE in ...s` 即完成；程序退出前会发送零速、零舵角。硬件渲染下实测约 31–32 s（FogSim v2.1 + 阿克曼转向模型）。
+3. 看到 `LAP COMPLETE in ...s` 即完成；程序退出前会发送零速、零舵角；Algo View 在演示运行期间显示调试叠图，断开后恢复 NO SIGNAL。
 
 也可以直接使用 `client/examples/line_follow.py` 做常速巡线，或参考 `client/README.md` 编写自己的 C/Python 控制程序。
 

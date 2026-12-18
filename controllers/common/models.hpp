@@ -66,13 +66,25 @@ class ServoCalibration {
 class ServoModel {
  public:
   ServoCalibration calib;
-  double tau_s = 0.08;
+  double tau_s = 0.0;
   double max_rate_deg_s = 300.0;
-  double deadband_deg = 1.0;
+  double deadband_deg = 0.0;
   double steering_limit_rad = 0.5;
+  // Fractional no-load speed lost at full mechanical load.  Real servos slow
+  // down and vary with steering resistance; 0 keeps the old constant-rate model.
+  double load_rate_drop = 0.0;
+  double load = 0.0;  // normalized external load [0, 1], updated by controller
   double current_deg = 0.0;
 
-  void reset() { current_deg = 0.0; }
+  void reset() {
+    current_deg = 0.0;
+    load = 0.0;
+  }
+
+  double effective_rate_deg_s() const {
+    const double l = std::clamp(load, 0.0, 1.0);
+    return std::max(1.0, max_rate_deg_s * (1.0 - std::clamp(load_rate_drop, 0.0, 0.9) * l));
+  }
 
   // Returns steering joint target in radians (positive = left).
   double step(double target_deg, double dt) {
@@ -89,7 +101,7 @@ class ServoModel {
     } else {
       delta = (desired - current_deg) * (1.0 - std::exp(-dt / tau_s));
     }
-    double max_delta = max_rate_deg_s * dt;
+    double max_delta = effective_rate_deg_s() * dt;
     delta = std::clamp(delta, -max_delta, max_delta);
     current_deg += delta;
     double wheel_rad = calib.to_wheel_rad(current_deg);

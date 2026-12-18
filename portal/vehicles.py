@@ -14,10 +14,10 @@ from .validation import (
 )
 
 MAX_CAM_BYTES = 4 * 1024 * 1024
-DEFAULT_BODY = [0.36, 0.22, 0.10]
-DEFAULT_GC = 0.03
-DEFAULT_WHEEL_WIDTH = 0.03
-DEFAULT_WHEEL_MASS = 0.05
+DEFAULT_BODY = [0.160, 0.120, 0.060]
+DEFAULT_GC = 0.020
+DEFAULT_WHEEL_WIDTH = 0.027
+DEFAULT_WHEEL_MASS = 0.03
 
 
 def validate_vehicle_data(vehicle: Any, name: Optional[str] = None) -> None:
@@ -107,6 +107,10 @@ def validate_vehicle_data(vehicle: Any, name: Optional[str] = None) -> None:
     check_nonneg(errors, servo_act.get("tau_s"), "actuators.servo.tau_s")
     check_positive(errors, servo_act.get("max_rate_deg_s"), "actuators.servo.max_rate_deg_s")
     check_nonneg(errors, servo_act.get("deadband_deg"), "actuators.servo.deadband_deg")
+    if "load_rate_drop" in servo_act:
+        drop = servo_act.get("load_rate_drop")
+        if not is_finite(drop) or float(drop) < 0.0 or float(drop) > 0.9:
+            errors.append("actuators.servo.load_rate_drop must be in [0, 0.9]")
     latency = servo_act.get("latency_s", 0.0)
     if not is_finite(latency) or abs(float(latency)) > 1e-12:
         errors.append("actuators.servo.latency_s is reserved and currently must be 0")

@@ -68,7 +68,7 @@ def test_world_validator_errors(sample_world):
 
 def test_vehicle_validator_errors(sample_vehicle):
     v = copy.deepcopy(sample_vehicle)
-    v["vehicle"]["physics"]["body_size_m"] = [0.36, 0.26, 0.10]
+    v["vehicle"]["physics"]["body_size_m"] = [0.16, 0.20, 0.06]
     _expect_error(validate_vehicle_data, v, contains="wheels must remain visible")
     v = copy.deepcopy(sample_vehicle)
     v["sensors"]["camera"]["mount"] = {"x_m": 0.0, "y_m": 0.0, "z_m": 0.08, "pitch_deg": 0}

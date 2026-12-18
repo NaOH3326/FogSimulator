@@ -452,7 +452,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             m = frame.meta
             key = (int(m.epoch), int(m.seq))
             if not m.valid or key == last_key:
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(0.005)
                 continue
             last_key = key
             if len(frame.pixels) != int(m.width) * int(m.height) * 3:
@@ -465,7 +465,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             chunk = (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
                      f"Content-Length: {len(jpg)}\r\n\r\n").encode("ascii") + jpg + b"\r\n"
             yield chunk
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
 
     async def user_mjpeg_generator(request: Request, token: str):
         """Passthrough stream of lower-controller PUT_PROC JPEGs (no re-encode)."""
@@ -495,14 +495,14 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             key = (int(m.epoch), int(m.seq))
             if (not m.valid or m.format != FMT_JPEG or not frame.pixels
                     or len(frame.pixels) != int(m.bytes) or key == last_key):
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(0.005)
                 continue
             last_key = key
             jpg = frame.pixels
             chunk = (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
                      f"Content-Length: {len(jpg)}\r\n\r\n").encode("ascii") + jpg + b"\r\n"
             yield chunk
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.001)
 
     @app.get("/s/{token}/user.mjpg")
     async def user_stream(request: Request, token: str):

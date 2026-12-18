@@ -110,6 +110,13 @@ int main(int argc, char** argv) {
   servo.max_rate_deg_s = scene.servo_max_rate_deg_s;
   servo.deadband_deg = scene.servo_deadband_deg;
   servo.steering_limit_rad = scene.steering_limit_rad;
+  servo.load_rate_drop = scene.servo_load_rate_drop;
+  const double servo_period_s = 1.0 / std::max(1.0, scene.servo_refresh_hz);
+  const int servo_period_steps = std::max(
+      1, static_cast<int>(std::lround(servo_period_s / dt)));
+  int servo_step_ctr = 0;
+  double servo_cmd_deg = 0.0;
+  double steer_rad = 0.0;
 
   fogsim::MotorModel motor;
   motor.tau_s = scene.motor_tau;
@@ -164,6 +171,9 @@ int main(int argc, char** argv) {
       sample_ctr = 0;
       servo.reset();
       motor.reset();
+      servo_step_ctr = 0;
+      servo_cmd_deg = 0.0;
+      steer_rad = 0.0;
       env_walk_bias.fill(0.0);
       env_rng.seed(static_cast<uint32_t>(scene.env_seed));
       buf.invalidate_frame(fogsim::StateBuffer::kRaw, epoch);
@@ -186,19 +196,46 @@ int main(int argc, char** argv) {
     if (!sane_input(in.left_mps)) in.left_mps = 0.0f;
     if (!sane_input(in.right_mps)) in.right_mps = 0.0f;
 
-    const double steer_rad = servo.step(in.servo_deg, dt);
+    // Digital servo: latch the new set-point at its refresh rate (50 Hz by
+    // default) and move linearly at max_rate between updates.  Steering load
+    // (tyre scrub growing with steer angle and ground speed) reduces the
+    // available slew rate, so a loaded servo lags more than the no-load spec.
+    {
+      const double lim = std::max(0.05, scene.steering_limit_rad);
+      const double target_rad = std::fabs(
+          servo.calib.to_wheel_rad(servo.calib.clamp_deg(in.servo_deg)));
+      const double steer_norm = std::min(
+          1.0, std::max(std::fabs(steer_rad), target_rad) / lim);
+      const double speed_norm = std::min(
+          1.0, 0.5 * (std::fabs(motor.left_mps) + std::fabs(motor.right_mps)) / 2.0);
+      servo.load = std::clamp(steer_norm * (0.45 + 0.55 * speed_norm), 0.0, 1.0);
+    }
+    if (servo_step_ctr == 0) {
+      servo_cmd_deg = in.servo_deg;
+      steer_rad = servo.step(servo_cmd_deg, servo_period_steps * dt);
+    }
+    servo_step_ctr = (servo_step_ctr + 1) % servo_period_steps;
     const fogsim::AckermannAngles steer =
         fogsim::ackermann_angles(steer_rad, scene.wheelbase_m,
                                  scene.track_width_m, scene.steering_limit_rad);
     motor.step(in.left_mps, in.right_mps, dt);
     const double omega_l = fogsim::frames::drive_omega(motor.left_mps, scene.wheel_radius_m);
     const double omega_r = fogsim::frames::drive_omega(motor.right_mps, scene.wheel_radius_m);
+    // Ackermann front wheels follow a wider radius than the rear axle: their
+    // rolling speed is rear speed / cos(steer_angle).  Matching this avoids
+    // tyre scrub/binding when grip is high.
+    const double cos_l = std::cos(steer.left);
+    const double cos_r = std::cos(steer.right);
+    const double front_l = std::abs(cos_l) > 0.2 ? motor.left_mps / cos_l : motor.left_mps;
+    const double front_r = std::abs(cos_r) > 0.2 ? motor.right_mps / cos_r : motor.right_mps;
+    const double omega_fl = fogsim::frames::drive_omega(front_l, scene.wheel_radius_m);
+    const double omega_fr = fogsim::frames::drive_omega(front_r, scene.wheel_radius_m);
 
     wb_motor_set_position(steer_l, steer.left);
     wb_motor_set_position(steer_r, steer.right);
-    wb_motor_set_velocity(wheel_fl, omega_l);
+    wb_motor_set_velocity(wheel_fl, omega_fl);
     wb_motor_set_velocity(wheel_rl, omega_l);
-    wb_motor_set_velocity(wheel_fr, omega_r);
+    wb_motor_set_velocity(wheel_fr, omega_fr);
     wb_motor_set_velocity(wheel_rr, omega_r);
 
     const uint64_t rel_ns =

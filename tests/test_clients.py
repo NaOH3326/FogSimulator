@@ -122,3 +122,10 @@ def test_client_examples_compile(tmp_path):
                     str(ROOT / "client" / "examples" / "line_follow.c"),
                     "-o", str(out), "-lm"], check=True)
     assert out.exists()
+    lap = tmp_path / "lap_demo"
+    r = subprocess.run(["gcc", "-std=c99", "-O2", "-Wall", "-Wextra",
+                        str(ROOT / "client" / "examples" / "lap_demo.c"),
+                        "-o", str(lap), "-lm"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not r.stderr.strip(), r.stderr
+    assert lap.exists()

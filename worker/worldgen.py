@@ -16,18 +16,22 @@ from . import frames
 from .envconfig import ideal_envconfig, resolve_envconfig
 
 DEFAULT_VEHICLE_GEOM = {
-    "wheelbase_m": 0.40, "track_width_m": 0.26, "wheel_radius_m": 0.05,
-    "wheel_width_m": 0.03, "wheel_mass_kg": 0.05,
+    "wheelbase_m": 0.132, "track_width_m": 0.153, "wheel_radius_m": 0.032,
+    "wheel_width_m": 0.027, "wheel_mass_kg": 0.03,
 }
 DEFAULT_PHYSICS = {
-    "mass_kg": 1.5, "body_size_m": [0.36, 0.22, 0.10], "ground_clearance_m": 0.03,
-    "tire_friction": 1.0, "steering_limit_rad": 0.50, "self_collision": False,
+    "mass_kg": 0.65, "body_size_m": [0.160, 0.120, 0.060], "ground_clearance_m": 0.020,
+    "tire_friction": 10.0, "steering_limit_rad": 0.60, "self_collision": False,
 }
-DEFAULT_SERVO = {"tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0, "latency_s": 0.0}
-DEFAULT_MOTOR = {"tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0}
+DEFAULT_SERVO = {"tau_s": 0.0, "max_rate_deg_s": 300.0, "deadband_deg": 0.0,
+                 "latency_s": 0.0, "load_rate_drop": 0.0}
+SERVO_REFRESH_HZ = 50.0
+STEER_TORQUE_NM = 20.0 * 9.80665 * 0.01  # 20 kgf*cm
+DEFAULT_MOTOR = {"tau_s": 0.08, "max_accel_mps2": 3.0, "max_speed_mps": 3.0}
+GROUND_MARGIN_M = 2.0  # visual/collision platform around the track texture
 DEFAULT_CAMERA = {
-    "width": 1280, "height": 720, "fov_deg": 60.0, "fps": 30,
-    "mount": {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16, "pitch_deg": 0.0},
+    "width": 1280, "height": 720, "fov_deg": 120.0, "fps": 50,
+    "mount": {"x_m": 0.085, "y_m": 0.0, "z_m": 0.20, "pitch_deg": -5.0},
 }
 DEFAULT_IMU = {"accel_noise_sigma": 0.02, "gyro_noise_sigma": 0.005, "bias": [0] * 6}
 DEFAULT_OSD = {"enabled": False, "range_m": 1.5, "scan_angles": 60, "color_rgb": [255, 0, 0]}
@@ -114,7 +118,8 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
         "servo_calib " + str(len(calib)) + " " + " | ".join(
             f"{_num(a)} {_num(b)}" for a, b in calib),
         f"servo tau {_num(servo['tau_s'])} max_rate {_num(servo['max_rate_deg_s'])} "
-        f"deadband {_num(servo['deadband_deg'])} latency {_num(servo['latency_s'])}",
+        f"deadband {_num(servo['deadband_deg'])} latency {_num(servo['latency_s'])} "
+        f"refresh {_num(SERVO_REFRESH_HZ)} load {_num(servo.get('load_rate_drop', 0.0))}",
         f"motor tau {_num(motor['tau_s'])} max_accel {_num(motor['max_accel_mps2'])} "
         f"max_speed {_num(motor['max_speed_mps'])} "
         f"wheel_radius {_num(v.get('wheel_radius_m', 0.05))} "
@@ -205,11 +210,11 @@ def _wheel_solid(name: str, wheel_radius: float, wheel_width: float, wheel_mass:
 }}"""
 
 
-def _motor(name: str, max_vel: float, position: bool) -> str:
+def _motor(name: str, max_vel: float, position: bool,
+           max_torque: float = 0.5) -> str:
     pid = " controlPID 100 0 0" if position else ""
-    # Low torque: the car is a coarse ~1.7 kg rigid body, high torque flips it.
     return (f'RotationalMotor {{ name "{name}" maxVelocity {_num(max_vel)} '
-            f'maxTorque 0.5{pid} }}')
+            f'maxTorque {_num(max_torque)}{pid} }}')
 
 
 def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> str:
@@ -233,6 +238,8 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
     steer_limit = float(phys["steering_limit_rad"])
     max_rate_rad = math.radians(float(servo["max_rate_deg_s"]))
     wheel_max_vel = float(motor["max_speed_mps"]) / wr * 1.2
+    drive_torque = max(0.06, min(0.5, float(phys["mass_kg"]) * 0.25))
+    steer_torque = STEER_TORQUE_NM
     body_y = gc + bh / 2.0
     # contract y left -> Webots z = -y; wheel center height = wheel_radius.
     left_z, right_z = -tw / 2.0, tw / 2.0
@@ -244,7 +251,7 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
         if steer_name is None:
             return f"""    HingeJoint {{
       jointParameters HingeJointParameters {{ axis 0 0 1 anchor {anchor} }}
-      device [ {_motor(motor_name, wheel_max_vel, False)} ]
+      device [ {_motor(motor_name, wheel_max_vel, False, drive_torque)} ]
       endPoint
 {textwrap.indent(wheel, '      ').lstrip()}
     }}"""
@@ -255,8 +262,8 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
         minStop {_num(-steer_limit)} maxStop {_num(steer_limit)}
       }}
       jointParameters2 JointParameters {{ axis 0 0 1 }}
-      device [ {_motor(steer_name, max_rate_rad * 1.5, True)} ]
-      device2 [ {_motor(motor_name, wheel_max_vel, False)} ]
+      device [ {_motor(steer_name, max_rate_rad * 1.5, True, steer_torque)} ]
+      device2 [ {_motor(motor_name, wheel_max_vel, False, drive_torque)} ]
       endPoint
 {textwrap.indent(wheel, '      ').lstrip()}
     }}"""
@@ -398,10 +405,33 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
     H = float(track.get("height_m", 4.0))
     phys = {**DEFAULT_PHYSICS, **vehicle.get("vehicle", {}).get("physics", {})}
     friction = float(phys["tire_friction"])
+    margin = GROUND_MARGIN_M
+    platform_w = W + 2.0 * margin
+    platform_h = H + 2.0 * margin
     target = (W / 2.0, H / 2.0, 0.0)
     hfov = math.radians(60.0)
     vfov = 2 * math.atan(math.tan(hfov / 2) * FREECAM_H / FREECAM_W)
     dist = max((W / 2) / math.tan(hfov / 2), (H / 2) / math.tan(vfov / 2)) * 1.15
+    plat_col = (0.941176, 0.941176, 0.941176)
+    # Four coplanar strips around the textured track plane keep the off-track
+    # surface continuous out to the platform edge (no sky/void next to lane).
+    plat_strips = [
+        (-margin / 2.0, -H / 2.0, margin, H + 2.0 * margin),       # west
+        (W + margin / 2.0, -H / 2.0, margin, H + 2.0 * margin),    # east
+        (W / 2.0, margin / 2.0, W, margin),                        # south
+        (W / 2.0, -H - margin / 2.0, W, margin),                   # north
+    ]
+    platform_blocks = []
+    for i, (tx, tz, sx, sz) in enumerate(plat_strips):
+        platform_blocks.append(f"""Solid {{
+  translation {_num(tx)} 0 {_num(tz)}
+  rotation 1 0 0 -1.5708
+  name "platform_border_{i}"
+  children [
+    Shape {{ appearance {_appearance(plat_col, 1.0, 0.0)} geometry Plane {{ size {_num(sx)} {_num(sz)} }} }}
+  ]
+}}""")
+    platform_visual = "\n".join(platform_blocks)
     az, el = math.radians(45.0), math.radians(35.0)
     eye_w = frames.freecam_eye_webots(target[0], target[1], target[2], dist, az, el)
     target_w = frames.world2d_to_webots(*target)
@@ -480,10 +510,11 @@ Solid {{
     }}
   ]
 }}
+{platform_visual}
 Solid {{
   translation {_num(W / 2)} -0.05 {_num(-H / 2)}
   name "ground_collision"
-  boundingObject Box {{ size {_num(W)} 0.1 {_num(H)} }}
+  boundingObject Box {{ size {_num(platform_w)} 0.1 {_num(platform_h)} }}
 }}
 {mid}
 {_car_wbt(world, vehicle, sid_dir)}

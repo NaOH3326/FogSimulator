@@ -30,6 +30,11 @@ C 示例（解码 JPEG 需要 `-lm`）：
 ```bash
 gcc -O2 -std=c99 -Wall -Wextra client/examples/line_follow.c -o line_follow -lm
 ./line_follow <host> 31000 <token>
+
+# 完整赛道跑圈 C99 版（默认走内嵌 39.2 m 复杂路线；--local 退回局部相机跟踪）
+gcc -O2 -std=c99 -Wall -Wextra client/examples/lap_demo.c -o lap_demo -lm
+./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
+./lap_demo <host> 31000 <token> --local --speed 1.5 --timeout 30
 ```
 
 Python 示例（JPEG 解码使用 `opencv-python`/`numpy`）：

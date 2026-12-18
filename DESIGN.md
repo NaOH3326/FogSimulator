@@ -323,9 +323,9 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 - 4 轮车：前轮转向（左/右前轮同转角 = 标定后的前轮转角）+ 左右驱动组（左前+左后 = 左轮组，右前+右后 = 右轮组）
 - 车辆坐标系（契约系）：原点 = 车体中心投影到地面，x 前、y 左、z 上（Webots 映射见 §5.3）
 - **实体/可视化模型（worldgen 生成，给人类 GUI 看）**：简单刚体外观 —— 底盘 `Box`（`body_size_m`，居中于 `ground_clearance + body_size_m[2]/2`）+ 4 个 `Cylinder` 车轮（`wheel_radius_m` × `wheel_width_m`，轴沿横向 z，轮心 `x=±wheelbase/2, y=±track_width/2, z=wheel_radius_m`）+ 挂在 `mount` 处的相机小盒；用简单 `PBRAppearance` 颜色区分（底盘/轮/相机）。**几何约束（校验强制）**：轮子在底盘两侧可见（`body_size_m[1]/2 ≤ track_width_m/2 − wheel_width_m/2`）、相机安装点在底盘盒外、`ground_clearance_m` 默认 0.03 以避免托底；`selfCollision false`。
-- 几何放置参数：`wheelbase_m`、`track_width_m`、`wheel_radius_m`、`wheel_width_m`（默认 0.03）、`body_size_m`、`ground_clearance_m`（默认 0.03）；相机安装位姿见 `sensors.camera.mount`（以地面原点计，默认在底盘上方前端 `(0.12, 0, 0.16)`）。
+- 几何放置参数：`wheelbase_m`、`track_width_m`、`wheel_radius_m`、`wheel_width_m`（默认 0.027）、`body_size_m`、`ground_clearance_m`（默认 0.020）；相机安装位姿见 `sensors.camera.mount`（以地面原点计，默认 C1 车前端上方 `(0.085, 0, 0.20)`，俯仰 `-5°`）。
 - 参数（`vehicle.vehicle`）：`wheelbase_m`、`track_width_m`、`wheel_radius_m`、`wheel_width_m`、`servo_calibration[]`、`physics{...}`（§7.5）
-- **物理精度声明**：Webots ODE 只提供“可驾驶、可碰撞”的粗刚体（底盘 + 4 轮质量块、摩擦接触）；**不追求精确动力学/轮胎模型/惯量标定**。真实速度一致性由**用户算法侧的车轮闭环**负责（模拟器只做 §6.2/§6.3 的开环 API 特性模型）；轮质量/惯量用简单默认值（`wheel_mass_kg` 默认 0.05，总质量近似 `mass_kg + 4·wheel_mass_kg`），不在此处调参。
+- **物理精度声明**：Webots ODE 只提供“可驾驶、可碰撞”的粗刚体（底盘 + 4 轮质量块、摩擦接触）；**不追求精确动力学/轮胎模型/惯量标定**。真实速度一致性由**用户算法侧的车轮闭环**负责（模拟器只做 §6.2/§6.3 的开环 API 特性模型）；轮质量/惯量用简单默认值（`wheel_mass_kg` 默认 0.03，总质量近似 `mass_kg + 4·wheel_mass_kg`），不在此处调参。默认 `demo_car` 按逐飞 C1 车模尺寸：总长 200 mm、总宽 180 mm、高 80 mm，轮径 64 mm、轮宽 27 mm，轴距 132 mm、轮距 153 mm，质量 0.65 kg，驱动电机扭矩按质量缩放。
 - 初始位姿 = `track.start`；运动学/动力学由 **Webots ODE 物理**驱动（不自己写积分）
 
 ### 6.2 舵机模型（servoangle）
@@ -365,7 +365,7 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 
 ### 6.5 相机
 
-- Webots `Camera` 挂在车头，安装位姿由 `vehicle.sensors.camera.mount {x_m, y_m, z_m, pitch_deg}` 给出（相对地面原点；z 从地面起算，pitch 抬头为正；yaw 默认沿车头，不配）。**安装点必须在底盘盒外**（默认在底盘上方前端 `(0.12, 0, 0.16)`；`near 0.01 far 60`）——校验/P0 检查不遮挡。
+- Webots `Camera` 挂在车头，安装位姿由 `vehicle.sensors.camera.mount {x_m, y_m, z_m, pitch_deg}` 给出（相对地面原点；z 从地面起算，pitch 抬头为正；yaw 默认沿车头，不配）。**安装点必须在底盘盒外**（默认 C1 车前端上方 `(0.085, 0, 0.20)`、俯仰 `-5°`、水平 FOV 120°；`near 0.01 far 60`）——校验/P0 检查不遮挡。
 - **相机节点朝向（P0 实测）**：Webots Camera 设备局部轴为 `+X 光轴前、+Y 图像左、+Z 图像上`。在本项目 EUN（Y 上、2D 左 = Webots −Z）世界中，相机节点必须带 `Rx(-90°)` 基准旋转（`+Y→−Z`、`+Z→+Y`），再叠加绕相机左轴的 pitch；worldgen 用 `frames.camera_mount_axis_angle(pitch)` 生成旋转矩阵→轴角并写单测。freecam 的 look-at 旋转同样按列 `[forward, left, up]`，`left = up×f`、`up = f×left`（不可再用 `+Y=up` 的旧写法，否则画面滚转 90°）。
 - 参数 `vehicle.sensors.camera`：`{width: 640, height: 480, fov_deg: 60, fps: 30, mount:{...}}`
 - **采样按仿真步对齐**：`sample_steps = clamp(round(1000 / (fps · basicTimeStep_ms)), 1, 100)`，`actual_fps = 100 / sample_steps`（basicTimeStep=10ms）。默认 fps=30 → 3 步 → 33.3fps；注意 round 可能高于请求 fps（如 75 → 1 步 → 100fps；精确值请取 100/n 档），`scene.txt`/日志/会话页显示 `sample_steps` 与 `actual_fps`；fps 校验 `(0, 100]`
@@ -463,29 +463,29 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
   "schema_version": 1,
   "id": "demo_car",
   "vehicle": {
-    "wheelbase_m": 0.40,
-    "track_width_m": 0.26,
-    "wheel_radius_m": 0.05,
-    "wheel_width_m": 0.03,
-    "wheel_mass_kg": 0.05,
-    "servo_calibration": [ [-45.0, -0.50], [0.0, 0.0], [45.0, 0.50] ],
+    "wheelbase_m": 0.132,
+    "track_width_m": 0.153,
+    "wheel_radius_m": 0.032,
+    "wheel_width_m": 0.027,
+    "wheel_mass_kg": 0.03,
+    "servo_calibration": [ [-45.0, -0.45], [0.0, 0.0], [45.0, 0.45] ],
     "physics": {
-      "mass_kg": 1.5,
-      "body_size_m": [0.36, 0.22, 0.10],
-      "ground_clearance_m": 0.03,
+      "mass_kg": 0.65,
+      "body_size_m": [0.160, 0.120, 0.060],
+      "ground_clearance_m": 0.020,
       "tire_friction": 1.0,
-      "steering_limit_rad": 0.50,
+      "steering_limit_rad": 0.60,
       "self_collision": false
     }
   },
   "actuators": {
-    "servo": { "tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0, "latency_s": 0.0 },
-    "motor": { "tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0 }
+    "servo": { "tau_s": 0.0, "max_rate_deg_s": 300.0, "deadband_deg": 0.0, "latency_s": 0.0 },
+    "motor": { "tau_s": 0.08, "max_accel_mps2": 2.0, "max_speed_mps": 2.0 }
   },
   "sensors": {
     "camera": {
-      "width": 640, "height": 480, "fov_deg": 60.0, "fps": 30,
-      "mount": { "x_m": 0.12, "y_m": 0.0, "z_m": 0.16, "pitch_deg": 0.0 }
+      "width": 1280, "height": 720, "fov_deg": 120.0, "fps": 50,
+      "mount": { "x_m": 0.085, "y_m": 0.0, "z_m": 0.20, "pitch_deg": -5.0 }
     },
     "imu": { "accel_noise_sigma": 0.02, "gyro_noise_sigma": 0.005, "bias": [0,0,0,0,0,0] }
   },
@@ -499,7 +499,7 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 |---|---|---|
 | `schema_version` | ✓ | 固定 1 |
 | `id` | ✓ | 车辆名（与文件名一致） |
-| `vehicle.*` | ✓ | 几何 + `wheel_width_m`（可选，默认 0.03）+ `wheel_mass_kg`（可选，默认 0.05，粗刚体用）+ `servo_calibration`（`[[servo_deg, wheel_rad], ...]`）+ `physics` |
+| `vehicle.*` | ✓ | 几何 + `wheel_width_m`（可选，默认 0.027）+ `wheel_mass_kg`（可选，默认 0.03，粗刚体用）+ `servo_calibration`（`[[servo_deg, wheel_rad], ...]`）+ `physics` |
 | `vehicle.physics.*` | ✓（`self_collision` 可选） | `mass_kg>0`（底盘质量；总质量 ≈ mass+4×wheel_mass，物理精度非目标）；`body_size_m` 3 正数（x 长 / y 宽 / z 高，米）；`ground_clearance_m≥0`（默认 0.03）；`tire_friction>0`；`steering_limit_rad>0`（默认取标定表 wheel_rad 最大绝对值；校验必须 ≥ max_abs(calib)）；`self_collision`（默认 false） |
 | `actuators.servo/motor` | ✓ | §6.2 / §6.3 模型参数；`servo.latency_s` 当前只接受 0（预留） |
 | `sensors.camera.*` | ✓ | 帧尺寸/FOV/fps + `mount{x_m,y_m,z_m,pitch_deg}`（相对车体地面原点，z 从地面起）；**安装点必须在底盘盒外** |
@@ -681,11 +681,11 @@ CREATE UNIQUE INDEX idx_active_token ON sessions(token)
 state_path /dev/shm/fogsim/<sid>/state.bin
 start 0.5 2.0 0.0
 size 6.0 4.0
-servo_calib 3 -45.0 -0.50 | 0.0 0.0 | 45.0 0.50
-servo tau 0.08 max_rate 300.0 deadband 1.0 latency 0.0
-motor tau 0.15 max_accel 2.0 max_speed 3.0 wheel_radius 0.05 wheel_width 0.03 steering_limit 0.5
-camera 640 480 60.0 3            # w h fov_deg sample_steps (actual_fps=100/sample_steps)
-camera_mount 0.12 0.0 0.16 0.0   # x y z pitch_deg
+servo_calib 3 -45.0 -0.45 | 0.0 0.0 | 45.0 0.45
+servo tau 0.0 max_rate 300.0 deadband 0.0 latency 0.0 refresh 50.0
+motor tau 0.08 max_accel 2.0 max_speed 2.0 wheel_radius 0.032 wheel_width 0.027 steering_limit 0.6
+camera 1280 720 120.0 2          # w h fov_deg sample_steps (actual_fps=100/sample_steps=50)
+camera_mount 0.085 0.0 0.20 -5.0 # x y z pitch_deg
 freecam 640 360 3                # w h sample_steps
 imu_noise 0.02 0.005 0 0 0 0 0 0 # accel sigma, gyro sigma, bias[6] (contract frame)
 imu_seed 12345
@@ -716,7 +716,7 @@ osd 0 1.5 60 255 0 0
 1. `POST /sessions/new`：校验 token 格式 → 若活跃会话已占用该 token → 303 `/s/<token>?existing=1`；若 `MAX_SESSIONS>0` 且已达上限 → 409；否则校验 world+vehicle（含整车占位）→ `sid = 8 hex`（撞已有目录/DB 则重抽）→ 建目录 → 复制快照三件 → DB 插 `starting`（token, world, vehicle, created_at）→ `Popen([sys.executable,"-m","worker.session",sid_dir], start_new_session=True, cwd="/app", stdout/stderr→worker.log, env{FOGSIM_SID, WEBOTS_MODE, ...})` → 记 `pgid=pid` → 303 `/s/<token>`。Popen 抛异常 → 行改 `failed` + 清理目录。
 2. 后台监听任务（0.5s tick，覆盖所有非终态会话）读 state.bin + 轮询 worker 进程：
    - worker 提前退出 → `failed`（message=worker.log/webots.log 最后若干行；`killpg` 兜底清残留）；清理 `/dev/shm/fogsim/<sid>`
-   - `starting` 内：controller ready 位齐 + processed 帧 `valid=1` → `running`；超过 `START_TIMEOUT`（默认 45s，唯一来源 env `FOGSIM_START_TIMEOUT`；worker 不再独立判 60s）→ `failed` 并 killpg
+   - `starting` 内：controller ready 位齐 + processed 帧 `valid=1` → `running`；超过 `START_TIMEOUT`（默认 120s，唯一来源 env `FOGSIM_START_TIMEOUT`；worker 不再独立判 60s）→ `failed` 并 killpg
    - `running`：`worker_heartbeat` 超时（默认 5s）或 `sim_state==running` 时 `sim_step_ctr` 5s 不前进 → `failed`；`sim_state==paused` 时 step 停住是正常的（reset-while-paused 不改 `sim_state`，不会误判）
    - 状态回执（`sim_state` → DB running/paused）→ 同步 DB；`sim_state` 只由 freecam 写
 
@@ -859,7 +859,7 @@ services:
     environment:
       FOGSIM_PASSWORD: "team-password"
       FOGSIM_API_PORT: "31000"
-      FOGSIM_START_TIMEOUT: "45"
+      FOGSIM_START_TIMEOUT: "120"
       WEBOTS_MODE: "realtime"
       # FOGSIM_PUBLIC_HOST: "192.168.1.10"   # 可选，仅主机名；session.json 里展示的 host
       # MAX_SESSIONS: "0"                    # 可选软上限（0=不限）
@@ -1012,21 +1012,22 @@ fogsim/
 
 | 项 | 默认 |
 |---|---|
-| framebuffer | 640×480 RGB888，fps 目标 30 → `sample_steps=3`（`actual_fps=100/3≈33.3`），FOV 60°（水平） |
+| framebuffer | 车载相机源 1280×720，`demo_car` fps 50 → `sample_steps=2`（实际 50 Hz），FOV 120°（水平）；`GET_FB` 默认输出 640×360 JPEG |
 | basicTimeStep | 10 ms（100 Hz）；IMU 快照 100 Hz |
 | 会话模式 | realtime（测试 fast） |
 | 自由视角 | 初始自动框住全场地；鼠标：左键 orbit（0.005 rad/px）/ 右键 pan（0.0015·distance m/px）/ 滚轮 zoom（exp(dz·0.0012)）；俯仰 5°–85°；距离 0.3–50m；分辨率 640×360；每 3 步采样；`viewcam near 0.05 far 120` |
-| servo | tau 0.08 s、max_rate 300°/s、deadband 1°、latency_s 0（预留，非 0 校验拒绝） |
-| motor | tau 0.15 s、max_accel 2 m/s²、max_speed 3 m/s |
-| 标定默认 | `[-45°, -0.5rad] [0, 0] [45°, +0.5rad]` 线性（`wheel_rad>0`=左转） |
-| 车辆几何默认 | wheelbase 0.40 m、track_width 0.26 m、wheel_radius 0.05 m、wheel_width 0.03 m、wheel_mass 0.05 kg；可见轮/相机约束见 §7.5 |
-| 车辆物理默认 | mass 1.5 kg（底盘；粗刚体，总质量≈mass+4×wheel_mass）、body 0.36×0.22×0.10 m、ground_clearance 0.03 m、tire_friction 1.0、steering_limit 0.50 rad、self_collision false；**物理精度非目标**（用户侧轮速闭环） |
-| 相机安装默认 | mount x=0.12 y=0.0 z=0.16 m，pitch 0°（底盘盒外上方前端） |
+| servo | 线性执行器：tau 0 s、空载 max_rate 300°/s（0.2 s/60°）、deadband 0°、50 Hz 刷新（20 ms，`car_bridge` 采样-保持，6°/tick）；WBT 转向扭矩 20 kgf·cm≈1.96 N·m；latency_s 0（预留，非 0 校验拒绝） |
+| motor | tau 0.08 s、max_accel 3 m/s²、max_speed 3 m/s |
+| 标定默认 | `[-45°, -0.45rad] [0, 0] [45°, +0.45rad]` 线性（`wheel_rad>0`=左转，偏保守的 C1 估计映射） |
+| 车辆几何默认 | wheelbase 0.132 m、track_width 0.153 m、wheel_radius 0.032 m、wheel_width 0.027 m、wheel_mass 0.03 kg（逐飞 C1：总长 200 mm、总宽 180 mm、高 80 mm、轮径 64 mm）；可见轮/相机约束见 §7.5 |
+| 车辆物理默认 | mass 0.65 kg（底盘；粗刚体，总质量≈mass+4×wheel_mass）、body 0.160×0.120×0.060 m、ground_clearance 0.020 m、tire_friction 10.0（负压抓地假设）、steering_limit 0.60 rad、self_collision false；**物理精度非目标**（用户侧轮速闭环） |
+| 地面平台 | 赛道纹理按 world.json 尺寸映射，外围平台每边外延 GROUND_MARGIN_M=2.0 m（视觉 4 条共面 strip + 碰撞体） |
+| 相机安装默认 | mount x=0.085 y=0.0 z=0.20 m，pitch -5°（向下 5°），水平 FOV 120°（底盘盒外前端上方） |
 | IMU 噪声/种子 | accel σ 0.02、gyro σ 0.005、bias 全 0（契约系）；`imu_seed=12345`（reset 不重播种）；WorldInfo `randomSeed=1` |
 | OSD | 默认关闭；range 1.5 m；scan_angles 60（含端点）；color (255,0,0) |
 | 端口 | HTTP/MJPEG 8000；TCP API 网关 31000（`FOGSIM_API_PORT`） |
 | token / 名称 | `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`（token/world name/vehicle name 同规则；禁前导点）；活跃会话唯一；结束释放 |
-| 生命周期超时 | 握手 5s；启动 45s（`FOGSIM_START_TIMEOUT`，唯一来源）；worker 心跳 5s；sim 停滞 5s（仅 running）；stop 等 worker 8s；TERM→KILL 3s；uvicorn graceful 5s |
+| 生命周期超时 | 握手 5s；启动 120s（`FOGSIM_START_TIMEOUT`，唯一来源；软件渲染冷启动可能超过 45s）；worker 心跳 5s；sim 停滞 5s（仅 running）；stop 等 worker 8s；TERM→KILL 3s；uvicorn graceful 5s |
 | 会话保留 | 最近 50 个 / 7 天（`state.bin` 终态即删） |
 | MAX_SESSIONS | 0 = 不限（可选软上限；超限 409） |
 | 密码 | env `FOGSIM_PASSWORD`（未设默认 `fogsim` + 警告） |

@@ -108,7 +108,7 @@ def test_monitor_starting_running_paused_and_timeouts(manager):
     sid2 = row["id"]
     with manager._connect() as conn:
         conn.execute("UPDATE sessions SET created_at=? WHERE id=?",
-                     (_iso(clock[0] - 100), sid2))
+                     (_iso(clock[0] - 300), sid2))
     clock[0] = 2005.0
     manager.monitor_once()
     row2 = manager.get_by_sid(sid2)
@@ -185,16 +185,38 @@ def test_seed_samples(tmp_path, shm_root):
     sentinel.write_text("custom")
     m.seed_samples()
     assert sentinel.read_text() == "custom"
-    # Old bundled demo_car (640x480 camera) is upgraded once; custom files stay.
+    # Legacy bundled demo_car (old large geometry + 640x480 camera) is upgraded
+    # once; user-modified files stay untouched.
     import copy
     old_vehicle = json.loads((root / "vehicles_sample" / "demo_car.json").read_text())
-    old_vehicle["sensors"]["camera"]["width"] = 640
-    old_vehicle["sensors"]["camera"]["height"] = 480
+    old_vehicle["vehicle"].update({
+        "wheelbase_m": 0.40, "track_width_m": 0.26,
+        "wheel_radius_m": 0.05, "wheel_width_m": 0.03,
+        "wheel_mass_kg": 0.05,
+        "servo_calibration": [[-45.0, -0.50], [0.0, 0.0], [45.0, 0.50]],
+    })
+    old_vehicle["vehicle"]["physics"].update({
+        "mass_kg": 1.5, "body_size_m": [0.36, 0.22, 0.10],
+        "ground_clearance_m": 0.03, "tire_friction": 1.0,
+        "steering_limit_rad": 0.50,
+    })
+    old_vehicle["actuators"]["servo"].update({
+        "tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
+    })
+    old_vehicle["actuators"]["motor"].update({
+        "tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0,
+    })
+    old_vehicle["sensors"]["camera"].update({
+        "width": 640, "height": 480, "fov_deg": 60.0, "fps": 30,
+        "mount": {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16, "pitch_deg": 0.0},
+    })
     (m.vehicles_dir / "demo_car.json").write_text(json.dumps(old_vehicle))
     m.seed_samples()
     upgraded = json.loads((m.vehicles_dir / "demo_car.json").read_text())
     assert upgraded["sensors"]["camera"]["width"] == 1280
     assert upgraded["sensors"]["camera"]["height"] == 720
+    assert upgraded["sensors"]["camera"]["fov_deg"] == 120.0
+    assert upgraded["vehicle"]["wheelbase_m"] == 0.132
     custom = copy.deepcopy(upgraded)
     custom["vehicle"]["physics"]["mass_kg"] = 1.7
     custom["sensors"]["camera"]["width"] = 640

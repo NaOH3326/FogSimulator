@@ -314,8 +314,8 @@ def _circle_obb_overlap(cc, r, rect_c, yaw, hx, hy) -> bool:
 def validate_vehicle_fits_world(world: Dict[str, Any], vehicle: Dict[str, Any]) -> None:
     """Session-start check: vehicle 2D footprint must not overlap obstacles."""
     v = vehicle.get("vehicle", {})
-    geom = {**{"wheelbase_m": 0.40, "track_width_m": 0.26,
-               "wheel_radius_m": 0.05, "wheel_width_m": 0.03}, **v}
+    geom = {**{"wheelbase_m": 0.132, "track_width_m": 0.153,
+               "wheel_radius_m": 0.032, "wheel_width_m": 0.027}, **v}
     start = world.get("track", {}).get("start", {})
     cx, cy = float(start.get("x", 0.0)), float(start.get("y", 0.0))
     yaw = float(start.get("yaw_rad", 0.0))

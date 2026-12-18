@@ -76,7 +76,7 @@ class SessionManager:
         self.app_root = Path(app_root or Path(__file__).resolve().parents[1])
         self.api_port = int(os.environ.get("FOGSIM_API_PORT", "31000"))
         self.max_sessions = int(os.environ.get("MAX_SESSIONS", "0") or 0)
-        self.start_timeout = float(os.environ.get("FOGSIM_START_TIMEOUT", "45"))
+        self.start_timeout = float(os.environ.get("FOGSIM_START_TIMEOUT", "120"))
         self.heartbeat_timeout = 5.0
         self.stall_timeout = 5.0
         self.pool = buffers.BufferPool()
@@ -160,11 +160,11 @@ class SessionManager:
 
     @staticmethod
     def _upgrade_bundled_vehicle(dst: Path, src: Path) -> None:
-        """Upgrade the bundled demo_car sample across the v2.1 1280x720 bump.
+        """Upgrade legacy bundled demo_car samples to the current C1 sample.
 
-        Only rewrites a file that is byte-for-byte semantically the old bundled
-        sample (all fields identical to the new sample except the old 640x480
-        camera size), so user-modified vehicles are never overwritten.
+        Recognizes the old bundled configurations (large 0.40 m car with
+        60-degree camera / 640x480 and 1280x720 variants, including the short
+        lived raised-camera variant) and leaves any user-modified file alone.
         """
         try:
             import copy
@@ -172,14 +172,60 @@ class SessionManager:
             bundled = json.loads(src.read_text(encoding="utf-8"))
             if not isinstance(existing, dict) or not isinstance(bundled, dict):
                 return
-            old = copy.deepcopy(bundled)
-            cam = old.get("sensors", {}).get("camera")
-            if not isinstance(cam, dict):
-                return
-            if (cam.get("width"), cam.get("height")) == (640, 480):
-                return
-            cam["width"], cam["height"] = 640, 480
-            if existing == old:
+            legacy = []
+            base = copy.deepcopy(bundled)
+            # Old large demo geometry + 60 deg camera.
+            base["vehicle"].update({
+                "wheelbase_m": 0.40, "track_width_m": 0.26,
+                "wheel_radius_m": 0.05, "wheel_width_m": 0.03,
+                "wheel_mass_kg": 0.05,
+                "servo_calibration": [[-45.0, -0.50], [0.0, 0.0], [45.0, 0.50]],
+            })
+            base["vehicle"]["physics"].update({
+                "mass_kg": 1.5, "body_size_m": [0.36, 0.22, 0.10],
+                "ground_clearance_m": 0.03, "tire_friction": 1.0,
+                "steering_limit_rad": 0.50,
+            })
+            base["actuators"]["servo"].update({
+                "tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
+            })
+            base["actuators"]["motor"].update({
+                "tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0,
+            })
+            cam = base["sensors"]["camera"]
+            cam["fov_deg"] = 60.0
+            cam["fps"] = 30
+            for w, h in ((640, 480), (1280, 720)):
+                old = copy.deepcopy(base)
+                old["sensors"]["camera"]["width"] = w
+                old["sensors"]["camera"]["height"] = h
+                cam_old = old["sensors"]["camera"]
+                cam_old["mount"] = {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16,
+                                    "pitch_deg": 0.0}
+                legacy.append(old)
+                old2 = copy.deepcopy(old)
+                old2["sensors"]["camera"]["mount"] = {
+                    "x_m": 0.12, "y_m": 0.0, "z_m": 0.24, "pitch_deg": -5.0,
+                }
+                legacy.append(old2)
+            # First C1 release before the suction-grip / motor / servo update.
+            c1_old = copy.deepcopy(bundled)
+            c1_old["vehicle"]["physics"]["tire_friction"] = 1.0
+            c1_old["sensors"]["camera"]["fps"] = 30
+            c1_old["actuators"]["servo"].update({
+                "tau_s": 0.05, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
+            })
+            c1_old["actuators"]["motor"].update({
+                "max_accel_mps2": 2.0, "max_speed_mps": 2.0,
+            })
+            legacy.append(c1_old)
+            c1_boost = copy.deepcopy(c1_old)
+            c1_boost["vehicle"]["physics"]["tire_friction"] = 10.0
+            c1_boost["actuators"]["motor"].update({
+                "max_accel_mps2": 3.0, "max_speed_mps": 3.0,
+            })
+            legacy.append(c1_boost)
+            if any(existing == old for old in legacy):
                 dst.write_text(json.dumps(bundled, indent=2), encoding="utf-8")
         except Exception:
             return

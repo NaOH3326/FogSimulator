@@ -108,7 +108,7 @@ def test_worldgen_envconfig_fog_lighting_and_scene(sample_world, sample_vehicle)
     assert 'fogType "EXPONENTIAL2"' not in wbt
     assert "skyColor [ 0.5 0.58 0.7 ]" in wbt
     assert "intensity 0.75" in wbt
-    assert "wheelbase 0.4 track 0.26" in "\n".join(
+    assert "wheelbase 0.132 track 0.153" in "\n".join(
         worldgen.build_scene_text(
             sample_world, sample_vehicle, "/dev/shm/fogsim/x/state.bin",
             envconfig=env).splitlines()[:8])

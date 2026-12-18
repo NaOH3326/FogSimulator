@@ -13,7 +13,7 @@ services:
     environment:
       FOGSIM_PASSWORD: "team-password"
       FOGSIM_API_PORT: "31000"
-      FOGSIM_START_TIMEOUT: "45"
+      FOGSIM_START_TIMEOUT: "120"
       WEBOTS_MODE: "realtime"
       FOGSIM_UID: "${UID:-1000}"           # keep ./data writable from the host
       FOGSIM_GID: "${GID:-1000}"

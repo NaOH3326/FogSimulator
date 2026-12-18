@@ -85,6 +85,17 @@ def _start_xvfb(log_file, stop_check) -> tuple[subprocess.Popen, str]:
             raise RuntimeError("Xvfb did not report display via -displayfd")
     finally:
         os.close(r_fd)
+    # -displayfd is reported before GLX/extension initialization has always
+    # settled; launching Webots immediately can make it block during startup.
+    sock = f"/tmp/.X11-unix/X{display}"
+    wait_deadline = time.monotonic() + 5.0
+    while time.monotonic() < wait_deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"Xvfb exited early rc={proc.returncode}")
+        if os.path.exists(sock):
+            break
+        time.sleep(0.02)
+    time.sleep(0.5)
     return proc, display
 
 
