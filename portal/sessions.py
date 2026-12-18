@@ -11,12 +11,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import buffers, envconfigs
+from . import buffers, compiler, envconfigs, workspace
 from .validation import ValidationError
 from .vehicles import validate_vehicle_file
 from .worlds import validate_vehicle_fits_world, validate_world_dir
@@ -84,6 +85,8 @@ class SessionManager:
         self._time = time.time
         self._sleep = asyncio.sleep
         self._active_procs: Dict[str, subprocess.Popen] = {}
+        self._op_locks: Dict[str, threading.Lock] = {}
+        self._op_locks_guard = threading.Lock()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -230,6 +233,52 @@ class SessionManager:
 
     def api_socket_path(self, sid: str) -> str:
         return buffers.api_socket_for(sid)
+
+    def workspace_dir(self, sid: str) -> Path:
+        return self.session_dir(sid) / "workspace"
+
+    def _op_lock(self, sid: str) -> threading.Lock:
+        with self._op_locks_guard:
+            lock = self._op_locks.get(sid)
+            if lock is None:
+                lock = threading.Lock()
+                self._op_locks[sid] = lock
+            return lock
+
+    def upload_workspace(self, sid: str, data: bytes, filename: str) -> Dict[str, Any]:
+        """Replace the session workspace with an uploaded file/archive."""
+        row = self.get_active_by_sid(sid)
+        if row is None:
+            raise SessionNotFound("no active session")
+        sdir = self.session_dir(row["id"])
+        with self._op_lock(row["id"]):
+            info = workspace.upload_workspace(sdir, data, filename)
+            for stale in ("compile.log", "build.json"):
+                try:
+                    (sdir / stale).unlink()
+                except FileNotFoundError:
+                    pass
+            return {"sid": row["id"], **info.to_dict()}
+
+    def compile_sid(self, sid: str) -> Dict[str, Any]:
+        """Compile the current workspace in the sandbox and capture compile.log."""
+        row = self.get_active_by_sid(sid)
+        if row is None:
+            raise SessionNotFound("no active session")
+        sdir = self.session_dir(row["id"])
+        with self._op_lock(row["id"]):
+            ws = self.workspace_dir(row["id"])
+            if not ws.is_dir():
+                raise InvalidSessionState("workspace is empty; upload code first")
+            result = compiler.compile_workspace(
+                ws, sdir / "compile.log", sdk_dir=None, timeout_s=None)
+            payload = result.to_dict()
+            payload["sid"] = row["id"]
+            payload["compiled_at"] = utc_now()
+            tmp = sdir / ".build.json.tmp"
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, sdir / "build.json")
+            return payload
 
     def _new_sid(self) -> str:
         for _ in range(50):

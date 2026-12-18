@@ -30,10 +30,23 @@
       <a href="/s/{{ sid }}/logs/worker.log">worker.log</a>
       <a href="/s/{{ sid }}/logs/webots.log">webots.log</a>
       <a href="/s/{{ sid }}/logs/events.log">events.log</a>
+      <a href="/s/{{ sid }}/logs/compile.log">compile.log</a>
       <a href="/s/{{ sid }}/session.json">session.json</a>
     </span>
   </div>
   <div id="status" hx-get="/s/{{ sid }}/status" hx-trigger="load, every 1s" hx-swap="innerHTML">loading...</div>
+  <details class="collapsible" id="code-panel">
+    <summary>代码上传与编译</summary>
+    <form method="post" action="/s/{{ sid }}/upload" enctype="multipart/form-data" class="inline">
+      <input type="file" name="file" required>
+      <button>上传并覆盖 workspace</button>
+      <span class="hint">支持单个源码文件或 zip/tar（.tar.gz/.tgz/.tar.bz2/.tar.xz）</span>
+    </form>
+    <form method="post" action="/s/{{ sid }}/compile" class="inline">
+      <button>编译</button>
+      <span class="hint">编译输出写入 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a></span>
+    </form>
+  </details>
   <div class="actions">
     <form method="post" action="/s/{{ sid }}/pause" class="inline"><button>Pause</button></form>
     <form method="post" action="/s/{{ sid }}/resume" class="inline"><button>Resume</button></form>

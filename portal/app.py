@@ -22,9 +22,10 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.datastructures import UploadFile
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth
+from . import auth, workspace
 from .gateway import GatewayServer
 from .sessions import (
     InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
@@ -398,7 +399,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def session_log(request: Request, sid: str, name: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        if name not in ("worker.log", "webots.log", "events.log"):
+        if name not in ("worker.log", "webots.log", "events.log", "compile.log"):
             return HTMLResponse("unknown log", status_code=404)
         row = manager.get_active_by_sid(sid)
         if row is None:
@@ -407,6 +408,49 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if not path.is_file():
             return HTMLResponse("log not found", status_code=404)
         return FileResponse(str(path), media_type="text/plain", filename=name)
+
+    @app.post("/s/{sid}/upload")
+    async def session_upload(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        row = manager.get_active_by_sid(sid)
+        if row is None:
+            return HTMLResponse("no active session", status_code=404)
+        try:
+            form = await request.form()
+        except Exception:
+            return HTMLResponse("invalid upload form", status_code=400)
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            return HTMLResponse("file is required", status_code=400)
+        limit = workspace.max_upload_bytes()
+        try:
+            data = await upload.read(limit + 1)
+        except Exception as exc:
+            return HTMLResponse(f"upload failed: {html.escape(str(exc))}", status_code=400)
+        if len(data) > limit:
+            return HTMLResponse(
+                f"upload exceeds {limit} byte limit", status_code=413)
+        try:
+            await asyncio.to_thread(
+                manager.upload_workspace, sid, data, upload.filename or "")
+        except ValidationError as exc:
+            return HTMLResponse(f"upload rejected: {html.escape(str(exc))}", status_code=400)
+        except SessionNotFound:
+            return HTMLResponse("no active session", status_code=404)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
+
+    @app.post("/s/{sid}/compile")
+    async def session_compile(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            await asyncio.to_thread(manager.compile_sid, sid)
+        except SessionNotFound:
+            return HTMLResponse("no active session", status_code=404)
+        except InvalidSessionState as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=409)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
 
     # -- MJPEG ------------------------------------------------------------
     def _session_env_quality_cap(sid: str) -> int:

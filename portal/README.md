@@ -5,7 +5,10 @@ portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World /
 ## 目录说明
 
 - `app.py`：路由、页面渲染、MJPEG 与回传图像流。
-- `sessions.py`：会话状态、子进程启动与停止、健康检查、数据快照，状态保存在 SQLite。
+- `sessions.py`：会话状态、子进程启动与停止、健康检查、数据快照，状态保存在 SQLite；负责 workspace 上传与编译编排。
+- `workspace.py`：上传文件/压缩包的安全解压与原子覆盖（禁止路径穿越、链接和特殊文件，限制大小与数量）。
+- `compiler.py`：`fogsim.json` / `build.sh` / `run.sh` / CMake / Makefile / 单文件识别，编译后扫描可执行文件并写入 `compile.log`。
+- `sandbox.py`：编译沙箱命令构造与执行，优先 nsjail，其次 bubblewrap，本地开发可显式使用 `local`；超时后杀进程组。
 - `buffers.py`：读取 `/dev/shm/fogsim/<sid>/state.bin`，取得视频帧、仿真状态和心跳。
 - `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
 - `worlds.py`、`vehicles.py`、`envconfigs.py`：三类配置的校验、存取和删除。
@@ -30,7 +33,9 @@ Vehicles 页面的表单已经填好 `demo_car` 的默认值，可以修改车�
 
 Envconfigs 页面提供滑条和数字输入框，可以载入已有预设（内置 `foggy_demo`）、一键恢复理想环境、实时查看 JSON 并保存。也可以直接上传 JSON 文件。
 
-会话页面展示 Free View、Camera View 和 Algo View，并提供 Pause、Resume、Reset、Stop 和日志链接。停止后的会话可以在列表里删除，运行中的会话使用 Stop & Delete 会先停止再清理。清理内容包括会话目录、`/dev/shm` 里的共享内存和数据库记录。
+会话页面展示 Free View、Camera View 和 Algo View，并提供 Pause、Resume、Reset、Stop 和日志链接。页面下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，覆盖当前会话的 `workspace/`，然后点击编译；编译输出写入 `compile.log`，构建元数据写入 `build.json`，页面和 `/s/<sid>/logs/compile.log` 都能直接查看。停止后的会话可以在列表里删除，运行中的会话使用 Stop & Delete 会先停止再清理。清理内容包括会话目录、`/dev/shm` 里的共享内存和数据库记录。
+
+编译支持按优先级识别：`fogsim.json`、`build.sh` / `run.sh`、`CMakeLists.txt`、`Makefile`、单个 `.c`/`.cpp`/`.py` 文件。编译在沙箱中进行，默认只允许访问 `/workspace`、只读的 `/opt/fogsim` SDK、系统工具链和临时 `/tmp`，不暴露 `/data` 与会话 socket；`FOGSIM_SANDBOX` 可切换 `auto` / `nsjail` / `bwrap` / `local`（local 仅开发/测试）。
 
 ## 开发者参考
 
@@ -38,10 +43,11 @@ Envconfigs 页面提供滑条和数字输入框，可以载入已有预设（内
 
 - 登录与页面：`GET/POST /login`、`POST /logout`、`GET /`、`GET /s/<sid>`。
 - 会话控制：`POST /sessions/new`、`/s/<sid>/pause|resume|reset|stop`、`/sessions/<sid>/delete`、`/s/<sid>/delete`、`POST /sessions/clear-finished`。
-- 视图与数据：`/s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<sid>/view`、`/s/<sid>/session.json`、`/s/<sid>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`。
+- 代码与编译：`POST /s/<sid>/upload`（multipart 字段 `file`）、`POST /s/<sid>/compile`；上传会完全覆盖 `workspace/`，编译结果在 `build.json`，日志在 `compile.log`。
+- 视图与数据：`/s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<sid>/view`、`/s/<sid>/session.json`、`/s/<sid>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`、`compile.log`。
 - 配置管理：`/worlds/upload`、`/worlds/generate`、`/worlds/{name}/background`、`/worlds/{name}/delete`；`/worlds/{name}/route`、`/worlds/{name}/route.json`、`/worlds/{name}/route.png`、`/worlds/{name}/route.h`；`/vehicles/upload`、`/vehicles/generate`、`/vehicles/{name}/delete`；`/envconfigs/create`、`/envconfigs/upload`、`/envconfigs/{name}/delete`。
 
-相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`。
+相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`；编译相关为 `FOGSIM_SDK_DIR`（默认 `/opt/fogsim`）、`FOGSIM_SANDBOX`（默认 `auto`）、`FOGSIM_COMPILE_TIMEOUT`（默认 30s）、`FOGSIM_COMPILE_LOG_BYTES`（默认 512 KiB）、`FOGSIM_MAX_UPLOAD_BYTES`、`FOGSIM_MAX_EXTRACTED_BYTES`、`FOGSIM_MAX_WORKSPACE_FILES`。
 
 数据都放在 `FOGSIM_DATA_DIR`（默认 `/data`）下：`worlds/<name>/`、`vehicles/<name>.json`、`envconfigs/<name>.json`、`sessions/<sid>/` 和 `fogsim.db`。上传和生成会先写临时目录，校验通过后再原子替换。
 

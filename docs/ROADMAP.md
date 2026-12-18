@@ -416,14 +416,14 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 2：编译系统
 
-- [ ] Dockerfile 增加 GCC/G++ 工具链、CMake、Ninja、nsjail 等；
-- [ ] 验证 nsjail 在当前容器权限下可用；
-- [ ] 预编译 SDK 库和头文件到镜像固定路径；
-- [ ] 增加 workspace 上传、安全解压、完全覆盖逻辑；
-- [ ] 实现构建配置/manifest 和构建命令识别；
-- [ ] 实现 nsjail 编译沙箱、超时、资源限制；
-- [ ] 捕获并展示 `compile.log`；
-- [ ] 确定 Python 预装包和固定环境。
+- [x] Dockerfile 增加 GCC/G++ 工具链、CMake、Ninja、nsjail 等；
+- [x] 验证 nsjail 在当前容器权限下可用；
+- [x] 预编译 SDK 库和头文件到镜像固定路径；
+- [x] 增加 workspace 上传、安全解压、完全覆盖逻辑；
+- [x] 实现构建配置/manifest 和构建命令识别；
+- [x] 实现 nsjail 编译沙箱、超时、资源限制；
+- [x] 捕获并展示 `compile.log`；
+- [x] 确定 Python 预装包和固定环境。
 
 ### 阶段 3：自动运行与错误处理
 
@@ -473,7 +473,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ## 13. 待确认与风险
 
-- nsjail 在 Docker 容器内的权限（namespaces、cgroups、seccomp）需要实际验证，失败时改用 bubblewrap 或独立 runner 容器；
+- nsjail 在 Docker 容器内需要 `seccomp:unconfined` 才能创建用户命名空间；容器内挂载 procfs 会被拒绝，编译沙箱已改为 `--disable_proc` + tmpfs `/proc`，并以 bubblewrap 作为自动回退（已在 Ubuntu 24.04 容器验证）；
 - AMD AI 7 H350 的 iGPU 在 Webots/VirtualGL 下的实际渲染稳定性和并发数需要实测；
 - 浏览器关闭页面与刷新无法可靠区分，退出清理需要显式退出按钮，必要时加空闲超时；
 - 只读终端的显示内容（提示符、编译日志、运行日志如何注入）需要在实现时确定接口；

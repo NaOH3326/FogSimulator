@@ -8,7 +8,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
     libxcb-render0 libxcb-shape0 libxcb-util1 libxcb-xkb1 libxcb-cursor0 \
     fontconfig fonts-dejavu-core mesa-utils util-linux \
-    python3 python3-pip python3-venv build-essential ca-certificates wget bzip2 \
+    python3 python3-pip python3-venv build-essential gcc g++ make cmake ninja-build \
+    bubblewrap ca-certificates wget bzip2 \
+    && rm -rf /var/lib/apt/lists/*
+# Build nsjail 3.6 (pinned) from source; bubblewrap is installed as fallback.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git autoconf bison flex libprotobuf-dev protobuf-compiler \
+    libnl-route-3-dev libseccomp-dev libtool pkg-config \
+    && git clone --depth 1 --branch 3.6 --recurse-submodules --shallow-submodules \
+         https://github.com/google/nsjail.git /tmp/nsjail \
+    && make -C /tmp/nsjail -j"$(nproc)" \
+    && install -m 0755 /tmp/nsjail/nsjail /usr/local/bin/nsjail \
+    && rm -rf /tmp/nsjail \
     && rm -rf /var/lib/apt/lists/*
 # Keep VirtualGL in its own cached layer (download + apt dependency resolution).
 RUN apt-get update \
@@ -41,7 +52,9 @@ COPY requirements.txt /app/requirements.txt
 RUN pip3 install --break-system-packages -r /app/requirements.txt
 
 COPY . /app
-RUN make -C /app/user/api/sim_api all \
+ENV FOGSIM_SDK_DIR=/opt/fogsim
+RUN mkdir -p /workspace
+RUN bash /app/docker/build_sdk.sh /opt/fogsim \
     && bash /app/docker/build_controllers.sh \
     && cp /app/docker/entrypoint.sh /usr/local/bin/fogsim-entrypoint.sh \
     && chmod +x /usr/local/bin/fogsim-entrypoint.sh

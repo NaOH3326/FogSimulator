@@ -190,6 +190,47 @@ if rc == py_api.ERR_OK:
     jpeg = bytes(fb_r.buf[:fb_r.bytes])
 ```
 
+## 服务器编译约定
+
+在会话页面可以上传单个源码文件或压缩包（zip、tar、tar.gz、tgz、tar.bz2、tar.xz）。每次上传都会完全覆盖会话的 `workspace/`，不会保留旧文件。编译在沙箱中执行，workspace 挂载为 `/workspace`，预编译 SDK 以只读方式挂载到 `/opt/fogsim`，编译输出写入 `compile.log`。
+
+构建配置按以下优先级识别：
+
+1. `fogsim.json`：显式指定语言、构建命令列表和运行命令，例如：
+
+   ```json
+   {
+     "language": "cpp",
+     "build": [
+       "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release",
+       "cmake --build build -j2"
+     ],
+     "run": "./build/car"
+   }
+   ```
+
+2. `build.sh` / `run.sh`：存在时使用 `bash build.sh` 构建、`bash run.sh` 运行；
+3. `CMakeLists.txt`：自动使用 CMake + Ninja 构建，构建后在 `build/` 中查找可执行文件；如果存在多个，可在 `fogsim.json` 的 `run` 或 `run.sh` 中指定；
+4. `Makefile` / `makefile` / `GNUmakefile`：执行 `make -j2`，构建后查找单个 ELF 可执行文件；
+5. 单个 `.c` / `.cpp` / `.py` 文件：C/C++ 自动编译到 `build/<stem>` 并链接预编译 SDK，Python 直接执行。
+
+编译和运行环境中提供以下 SDK 变量，用户构建脚本可以引用：
+
+```text
+FOGSIM_SDK_DIR=/opt/fogsim
+FOGSIM_INCLUDE_DIR=/opt/fogsim/include
+FOGSIM_LIB_DIR=/opt/fogsim/lib
+C_INCLUDE_PATH / CPLUS_INCLUDE_PATH
+LIBRARY_PATH
+LD_LIBRARY_PATH
+PYTHONPATH=/opt/fogsim/python:/workspace
+SIM_API_LIB=/opt/fogsim/lib/libsim_api.so
+```
+
+C/C++ 预编译库为 `libfogsim_c_api.a` 和 `libsim_api.{a,so}`，使用方式与 `c_api.h` 的五组接口完全一致，不新增或修改最外层 API；实车后端同样保持原样。Python 代码可以直接 `from user.api import py_api`。
+
+用户程序需要返回参数或调试数据时，直接使用 `printf` + `fflush(stdout)` 或 `print(..., flush=True)` 输出，后续只读 shell/日志会原样呈现；平台不增加额外遥测接口。
+
 ## 示例程序
 
 `user/examples/` 下按语言分成 `c/` 和 `py/` 两个目录，两边都以 `national2025` 赛道为目标：

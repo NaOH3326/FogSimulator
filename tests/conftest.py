@@ -84,3 +84,15 @@ def manager(data_dir, shm_root, monkeypatch):
 def sim_api_build():
     subprocess.run(["make", "-C", str(ROOT / "user" / "api" / "sim_api"), "all"],
                    check=True, capture_output=True, text=True)
+
+
+@pytest.fixture(scope="session")
+def sdk_dir(tmp_path_factory):
+    """Stage the prebuilt SDK (headers/libs/Python wrapper) for compile tests."""
+    dest = tmp_path_factory.mktemp("sdk")
+    r = subprocess.run(
+        ["bash", str(ROOT / "docker" / "build_sdk.sh"), str(dest)],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    return dest

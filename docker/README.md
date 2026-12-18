@@ -1,6 +1,6 @@
 # docker/ — 镜像与部署
 
-这个目录包含 Webots 环境的 Dockerfile、入口脚本、控制器编译脚本和离线资源缓存。
+这个目录包含 Webots 环境的 Dockerfile、入口脚本、SDK 预编译脚本、控制器编译脚本和离线资源缓存。镜像内同时提供 GCC/G++、Make、CMake、Ninja、nsjail 和 bubblewrap；用户 SDK 预编译到 `/opt/fogsim/{include,lib,python}`。
 
 ## 启动
 
@@ -37,6 +37,18 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | `FOGSIM_MJPEG_QUALITY` | 网页 MJPEG 质量 | `88` |
 | `FOGSIM_ALGO_TIMEOUT_MS` | Algo View 多久没有新帧显示 NO SIGNAL | `1000` |
 | `FOGSIM_SEED_SAMPLES` | 启动时补全内置样例，设为 0 可关闭 | `1` |
+| `FOGSIM_SDK_DIR` | 预编译 SDK 的安装前缀 | `/opt/fogsim` |
+| `FOGSIM_SANDBOX` | 编译沙箱后端：`auto`、`nsjail`、`bwrap` 或 `local`（仅开发/测试） | `auto` |
+| `FOGSIM_COMPILE_TIMEOUT` | 编译墙钟超时（秒） | `30` |
+| `FOGSIM_COMPILE_LOG_BYTES` | `compile.log` 最大保留字节数 | `524288` |
+| `FOGSIM_MAX_UPLOAD_BYTES` / `FOGSIM_MAX_EXTRACTED_BYTES` | 上传压缩包与解压后大小上限 | `50MiB` / `200MiB` |
+| `FOGSIM_MAX_WORKSPACE_FILES` | workspace 最大文件数量 | `2000` |
+
+## 编译沙箱
+
+`docker/build_sdk.sh` 在镜像构建时把 `c_api.h`、`sim_api.h`、C API 头文件和 `libfogsim_c_api.a`、`libsim_api.{a,so}` 安装到 `/opt/fogsim`，并复制 Python `py_api` 包装层。用户源码上传后写入 `data/sessions/<sid>/workspace/`，编译时挂载到沙箱的 `/workspace`，SDK 以只读方式挂载到 `/opt/fogsim`，不会挂载 `/data` 或会话 `api.sock`/`state.bin`。
+
+Docker 默认 seccomp 会阻止 `unshare()`，因此 `compose.yaml` 为服务设置了 `seccomp:unconfined`，让 nsjail/bubblewrap 能在用户命名空间中运行；公网只暴露 portal 的 HTTPS，不暴露沙箱端口或进程。`FOGSIM_SANDBOX=auto` 会依次探测 nsjail 和 bubblewrap；如果目标内核不允许命名空间，可以临时改为 `local` 仅做开发调试，不要用于公网。容器入口降权到 `FOGSIM_UID:FOGSIM_GID` 后运行，确保沙箱内编译产物与宿主 `data/` 权限一致。
 
 ## 硬件渲染
 
@@ -57,3 +69,4 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 - 画面黑或卡，可以查看 `data/sessions/<sid>/webots.log` 和 `worker.log`；软件渲染启动比较慢，可以适当调大 `FOGSIM_START_TIMEOUT`。
 - 硬件渲染没有生效时，看 `session.json` 里的 `renderer` 和 `renderer_note`，确认 `/dev/dri` 权限，或者先切回 `software`。
 - 端口冲突时修改 `FOGSIM_WEB_PORT`。
+- 编译失败时先看 `data/sessions/<sid>/compile.log`；如果出现 `no usable sandbox backend`，确认 compose 的 `security_opt: seccomp:unconfined` 生效，或在容器内运行 `nsjail -Mo --disable_proc --chroot / -- /bin/true` / `bwrap --ro-bind / / --unshare-all -- /bin/true` 检查命名空间权限。

@@ -17,9 +17,17 @@ services:
       FOGSIM_RENDERER: "${FOGSIM_RENDERER:-auto}"   # auto | hardware | software
       FOGSIM_MJPEG_QUALITY: "${FOGSIM_MJPEG_QUALITY:-88}"
       FOGSIM_ALGO_TIMEOUT_MS: "${FOGSIM_ALGO_TIMEOUT_MS:-1000}"
+      FOGSIM_SDK_DIR: "/opt/fogsim"
+      FOGSIM_SANDBOX: "${FOGSIM_SANDBOX:-auto}"   # auto | nsjail | bwrap | local(dev only)
+      FOGSIM_COMPILE_TIMEOUT: "${FOGSIM_COMPILE_TIMEOUT:-30}"
       # FOGSIM_PUBLIC_HOST: "192.168.1.10"   # hostname only
       # MAX_SESSIONS: "0"                    # optional soft limit (0 = unlimited)
     shm_size: "4g"         # tmpfs for /dev/shm state.bin (~24MB/session)
+    # nsjail/bubblewrap need unprivileged namespaces; Docker's default seccomp
+    # profile blocks unshare(), so allow the sandbox to create its own
+    # namespaces while the portal itself stays the only public service.
+    security_opt:
+      - seccomp:unconfined
     stop_grace_period: 30s
     # GPU hardware rendering lives in compose.gpu.yaml:
     #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
