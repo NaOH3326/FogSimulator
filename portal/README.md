@@ -1,6 +1,6 @@
 # portal/ — Web 门户与下位机网关
 
-portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World / Vehicle / Envconfig 管理、会话管理、三个视频视图，以及每会话独立 Unix socket 的 API 网关。
+portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World / Vehicle / Envconfig 管理、会话管理、三个视频视图，以及会话内部 Unix socket + 外部板卡 TCP 的 API 网关。
 
 ## 目录说明
 
@@ -10,7 +10,7 @@ portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World /
 - `compiler.py`：`fogsim.json` / `build.sh` / `run.sh` / CMake / Makefile / 单文件识别，编译后扫描可执行文件并写入 `compile.log`。
 - `sandbox.py`：编译沙箱命令构造与执行，优先 nsjail，其次 bubblewrap，本地开发可显式使用 `local`；超时后杀进程组。
 - `buffers.py`：读取 `/dev/shm/fogsim/<sid>/state.bin`，取得视频帧、仿真状态和心跳。
-- `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
+- `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，并可在 `FOGSIM_TCP_API=1` 时监听外部 TCP 端口（默认 31000）；外部连接用每会话随机 `api_token` 在 HELLO 中鉴权，随后处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
 - `worlds.py`、`vehicles.py`、`envconfigs.py`：三类配置的校验、存取和删除。
 - `generators.py`：表单生成 World、Vehicle 和路线，以及路线预览渲染。
 - `static/worldgen.js`、`static/routegen.js`、`static/envconfig.js`：World 画布编辑器、路线编辑器和 Envconfig 可视化编辑器。
@@ -47,7 +47,7 @@ Envconfigs 页面提供滑条和数字输入框，可以载入已有预设（内
 - 视图与数据：`/s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<sid>/view`、`/s/<sid>/session.json`、`/s/<sid>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`、`compile.log`。
 - 配置管理：`/worlds/upload`、`/worlds/generate`、`/worlds/{name}/background`、`/worlds/{name}/delete`；`/worlds/{name}/route`、`/worlds/{name}/route.json`、`/worlds/{name}/route.png`、`/worlds/{name}/route.h`；`/vehicles/upload`、`/vehicles/generate`、`/vehicles/{name}/delete`；`/envconfigs/create`、`/envconfigs/upload`、`/envconfigs/{name}/delete`。
 
-相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`；编译相关为 `FOGSIM_SDK_DIR`（默认 `/opt/fogsim`）、`FOGSIM_SANDBOX`（默认 `auto`）、`FOGSIM_COMPILE_TIMEOUT`（默认 30s）、`FOGSIM_COMPILE_LOG_BYTES`（默认 512 KiB）、`FOGSIM_MAX_UPLOAD_BYTES`、`FOGSIM_MAX_EXTRACTED_BYTES`、`FOGSIM_MAX_WORKSPACE_FILES`。
+相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`；外部 TCP API 为 `FOGSIM_TCP_API`（默认 `1`，设为 `0` 关闭）、`FOGSIM_API_HOST`（默认 `0.0.0.0`）、`FOGSIM_API_PORT`（默认 `31000`）；编译相关为 `FOGSIM_SDK_DIR`（默认 `/opt/fogsim`）、`FOGSIM_SANDBOX`（默认 `auto`）、`FOGSIM_COMPILE_TIMEOUT`（默认 30s）、`FOGSIM_COMPILE_LOG_BYTES`（默认 512 KiB）、`FOGSIM_MAX_UPLOAD_BYTES`、`FOGSIM_MAX_EXTRACTED_BYTES`、`FOGSIM_MAX_WORKSPACE_FILES`。
 
 数据都放在 `FOGSIM_DATA_DIR`（默认 `/data`）下：`worlds/<name>/`、`vehicles/<name>.json`、`envconfigs/<name>.json`、`sessions/<sid>/` 和 `fogsim.db`。上传和生成会先写临时目录，校验通过后再原子替换。
 

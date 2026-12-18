@@ -68,13 +68,17 @@ from user.api import py_api
 
 ## 协议摘要
 
-下位机 API 使用每会话独立的 Unix socket：
+下位机 API 有两种连接方式，帧格式和协议完全相同：
 
-```text
-/dev/shm/fogsim/<sid>/api.sock
-```
+1. **会话内部 / 服务器本地（Unix socket）**：会话内部程序和终端可以通过 `FOGSIM_API_SOCK`、`FOGSIM_SESSION` 自动找到当前会话：
 
-会话内部程序和终端可以通过 `FOGSIM_API_SOCK`、`FOGSIM_SESSION` 自动找到当前会话。所有字段小端。帧格式是 `[u8 type][u8 rsv×3][u32 payload_len][payload]`。连接后先发送 `HELLO(proto_ver=2, session_marker)`，服务端返回空的 `HELLO_OK`；版本不是 2 时返回 `BAD_VERSION`。同一个会话同时只保持一条连接。
+   ```text
+   /dev/shm/fogsim/<sid>/api.sock
+   ```
+
+2. **外部板卡 / MCU / 龙芯（TCP）**：连接 `API` 地址（默认 `<host>:31000`），在 HELLO 中发送会话页显示的 `Token`。`c_api` / `py_api` 的最外层接口没有变化：`sim_api` 的 `socket_path` 支持 `tcp://<host>:<port>`，`session` 参数传 Token；也可以用环境变量 `FOGSIM_API_HOST`、`FOGSIM_API_PORT`、`FOGSIM_SESSION`（或 `FOGSIM_API_TOKEN`）。外部 TCP 是明文二进制协议，请只在可信局域网或防火墙后使用，`FOGSIM_TCP_API=0` 可以关闭。
+
+所有字段小端。帧格式是 `[u8 type][u8 rsv×3][u32 payload_len][payload]`。连接后先发送 `HELLO(proto_ver=2, session_marker)`，服务端返回空的 `HELLO_OK`；版本不是 2 时返回 `BAD_VERSION`。同一个会话同时只保持一条连接。
 
 | type | 方向 | 名称 | 内容 |
 | --- | --- | --- | --- |
@@ -90,7 +94,7 @@ from user.api import py_api
 | `0x82` | S→C | `IMU` | `f32 ax,ay,az,gx,gy,gz; u64 ts_ns` |
 | `0x8F` | S→C | `ERROR` | ASCII 错误文本 |
 
-错误文本包括 `BAD_SESSION`、`BAD_VERSION`、`NOT_READY`、`BUSY`、`NO_FRAME`、`BAD_LEN`、`BAD_STATE`、`UNKNOWN_TYPE`、`BAD_CONFIG` 和 `BAD_IMAGE`。`session_marker` 可以为空；非空时必须和当前 socket 所属的 `sid` 一致。
+错误文本包括 `BAD_TOKEN`、`BAD_SESSION`、`BAD_VERSION`、`NOT_READY`、`BUSY`、`NO_FRAME`、`BAD_LEN`、`BAD_STATE`、`UNKNOWN_TYPE`、`BAD_CONFIG` 和 `BAD_IMAGE`。Unix socket 的 `session_marker` 可以为空；非空时必须和当前 socket 所属的 `sid` 一致。TCP 连接中 `session_marker` 必须是该会话的 `Token`。
 
 ### FB 头（24 字节）
 
@@ -298,4 +302,4 @@ gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
 
 一个程序里只应包含一份路线头文件，因为 `FOGSIM_ROUTE_*` 是固定宏名。路线点从第一个路径点开始，按行驶顺序排列，使用 World 的 2D 世界坐标；开始的朝向和车速规划需要根据你的 World 起点自行设置，`lap_demo.c` 里的 `route_init` 中默认写的是 `national2025` 的起始朝向和障碍物位置，换赛道时按实际 `world.json` 调整即可。
 
-跑圈前先在网页里创建一个 `national2025` + `demo_car` 会话，等待状态变成 `running`。Envconfig 留空是理想环境，选 `foggy_demo` 可以看到雾和噪声下的效果。程序在会话内部自动使用 `FOGSIM_API_SOCK` 连接当前会话，不再需要 host/port/token。
+跑圈前先在网页里创建一个 `national2025` + `demo_car` 会话，等待状态变成 `running`。Envconfig 留空是理想环境，选 `foggy_demo` 可以看到雾和噪声下的效果。会话内部程序自动使用 `FOGSIM_API_SOCK` 连接当前会话；在外部板卡上运行时，使用会话页显示的 `API` 与 `Token`，例如把 `socket_path` 设为 `tcp://<host>:31000`，或者设置 `FOGSIM_API_SOCK=tcp://<host>:31000` 和 `FOGSIM_SESSION=<token>`。

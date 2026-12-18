@@ -86,6 +86,15 @@ def sim_api_build():
                    check=True, capture_output=True, text=True)
 
 
+@pytest.fixture(autouse=True)
+def disable_external_tcp_api(monkeypatch):
+    """Keep unit tests from binding the default external API port.
+
+    Individual TCP tests override FOGSIM_TCP_API and FOGSIM_API_PORT.
+    """
+    monkeypatch.setenv("FOGSIM_TCP_API", "0")
+
+
 @pytest.fixture(scope="session")
 def sdk_dir(tmp_path_factory):
     """Stage the prebuilt SDK (headers/libs/Python wrapper) for compile tests."""

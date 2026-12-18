@@ -118,6 +118,8 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert snap["imu"]["extra_accel_noise"] == 0.2
         r = client.get(f"/s/{sid}")
         assert r.status_code == 200 and sid in r.text and "Free View" in r.text
+        assert "/static/app.js?v=" in r.text
+        assert row["api_token"] in r.text and "API" in r.text and "Token" in r.text
         assert f"/s/{sid}/cam.mjpg" in r.text and f"/s/{sid}/free.mjpg" in r.text
         assert f"/s/{sid}/user.mjpg" in r.text and "NO SIGNAL" in r.text
         assert "下位机回传" in r.text
@@ -129,6 +131,8 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert info["sid"] == sid and info["world"] == "demo"
         assert info["envconfig"] == "foggy"
         assert info["api_sock"] == mgr.api_socket_path(sid)
+        assert info["api_token"] == row["api_token"]
+        assert info["api_port"] == mgr.api_port
         st = client.get(f"/s/{sid}/user/state")
         assert st.status_code == 200
         js = st.json()

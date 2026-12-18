@@ -1,10 +1,10 @@
-"""Per-session asyncio Unix-socket gateway (protocol v2).
+"""Session gateway (protocol v2): local Unix sockets + optional external TCP.
 
-Each active session gets ``/dev/shm/fogsim/<sid>/api.sock``. One connection per
-session; HELLO carries an optional session marker that must match the sid when
-provided; JPEG-only GET_FB; CAM_INIT output configuration; optional PUT_PROC
-debug image return channel; ERROR text frames. Reads/writes only the session
-state buffer (via portal BufferPool).
+Each active session gets ``/dev/shm/fogsim/<sid>/api.sock``. An optional TCP
+listener (``FOGSIM_TCP_API=1``, default port 31000) lets MCU/Loongson boards
+connect with a per-session ``api_token``. One connection per session; JPEG-only
+GET_FB; optional PUT_PROC debug image return channel; ERROR text frames.
+Reads/writes only the session state buffer (via portal BufferPool).
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import socket
 import struct
 import time
 from typing import Dict, List, Optional, Set, Tuple
@@ -115,8 +116,22 @@ class GatewayServer:
     but must match the sid when provided.
     """
 
-    def __init__(self, sessions: SessionManager):
+    def __init__(self, sessions: SessionManager, host: Optional[str] = None,
+                 port: Optional[int] = None,
+                 tcp_enabled: Optional[bool] = None):
         self.sessions = sessions
+        self.tcp_host = host or os.environ.get("FOGSIM_API_HOST", "0.0.0.0")
+        raw_port = port if port is not None else os.environ.get(
+            "FOGSIM_API_PORT", "31000")
+        try:
+            self.tcp_port = int(raw_port)
+        except (TypeError, ValueError):
+            self.tcp_port = 31000
+        if tcp_enabled is None:
+            raw = os.environ.get("FOGSIM_TCP_API", "1").strip().lower()
+            tcp_enabled = raw not in ("0", "false", "no", "off")
+        self.tcp_enabled = bool(tcp_enabled)
+        self._tcp_server: Optional[asyncio.AbstractServer] = None
         self._servers: Dict[str, asyncio.AbstractServer] = {}
         self._paths: Dict[str, str] = {}
         self._clients: Set[asyncio.StreamWriter] = set()
@@ -127,6 +142,12 @@ class GatewayServer:
         self._proc_seq: Dict[str, int] = {}
         self._reconcile_task: Optional[asyncio.Task] = None
         self._closing = False
+
+    @property
+    def bound_port(self) -> int:
+        if self._tcp_server and self._tcp_server.sockets:
+            return int(self._tcp_server.sockets[0].getsockname()[1])
+        return int(self.tcp_port)
 
     def note_session_reset(self, sid: str) -> None:
         """Reset clears the algo-view signal until a fresh PUT_PROC arrives."""
@@ -222,11 +243,20 @@ class GatewayServer:
     async def start(self) -> None:
         self._closing = False
         await self._reconcile_once()
+        if self.tcp_enabled:
+            self._tcp_server = await asyncio.start_server(
+                self._spawn_tcp_client, self.tcp_host, self.tcp_port)
         self._reconcile_task = asyncio.create_task(self._reconcile_loop())
 
     def _spawn_client(self, reader: asyncio.StreamReader,
                       writer: asyncio.StreamWriter, sid: str) -> None:
         task = asyncio.create_task(self.handle_connection(reader, writer, sid))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _spawn_tcp_client(self, reader: asyncio.StreamReader,
+                          writer: asyncio.StreamWriter) -> None:
+        task = asyncio.create_task(self.handle_tcp_connection(reader, writer))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -240,6 +270,13 @@ class GatewayServer:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        if self._tcp_server is not None:
+            self._tcp_server.close()
+            try:
+                await self._tcp_server.wait_closed()
+            except Exception:
+                pass
+            self._tcp_server = None
         for sid in list(self._servers):
             await self._drop_session(sid)
         for w in list(self._clients):
@@ -270,6 +307,107 @@ class GatewayServer:
         if marker and marker != sid:
             return "", "BAD_SESSION"
         return marker, ""
+
+    @staticmethod
+    def _validate_hello_tcp(payload: bytes) -> tuple[str, str]:
+        if len(payload) < 2:
+            return "", "BAD_LEN"
+        proto_ver = payload[0]
+        token_len = payload[1]
+        if len(payload) != 2 + token_len:
+            return "", "BAD_LEN"
+        if proto_ver != PROTO_VERSION:
+            return "", "BAD_VERSION"
+        if token_len < 1 or token_len > 64:
+            return "", "BAD_TOKEN"
+        try:
+            token = payload[2:].decode("utf-8")
+        except UnicodeDecodeError:
+            return "", "BAD_TOKEN"
+        allowed = ("abcdefghijklmnopqrstuvwxyz"
+                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+        if any(ch not in allowed for ch in token):
+            return "", "BAD_TOKEN"
+        return token, ""
+
+    @staticmethod
+    def _configure_tcp_socket(writer: asyncio.StreamWriter) -> None:
+        sock = writer.get_extra_info("socket")
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
+
+    async def handle_tcp_connection(self, reader: asyncio.StreamReader,
+                                    writer: asyncio.StreamWriter) -> None:
+        self._configure_tcp_socket(writer)
+        self._clients.add(writer)
+        sid: Optional[str] = None
+        try:
+            try:
+                msg_type, payload = await asyncio.wait_for(
+                    read_frame(reader), timeout=5.0)
+            except asyncio.TimeoutError:
+                return
+            except _ProtocolViolation as exc:
+                await send_error(writer, exc.message)
+                return
+            except asyncio.IncompleteReadError:
+                return
+            if msg_type != TYPE_HELLO:
+                await send_error(writer, "BAD_STATE")
+                return
+            token, err = self._validate_hello_tcp(payload)
+            if err:
+                await send_error(writer, err)
+                return
+            row = self.sessions.get_active_by_api_token(token)
+            if row is None or row["status"] in ("stopping", "stopped", "failed"):
+                await send_error(writer, "BAD_TOKEN")
+                return
+            if row["status"] == "starting":
+                await send_error(writer, "NOT_READY")
+                return
+            sid = row["id"]
+            if sid in self._session_conns:
+                await send_error(writer, "BUSY")
+                return
+            buf: Optional[StateBuffer]
+            try:
+                buf = self.sessions.pool.get(
+                    row["id"], self.sessions.state_path(row["id"]))
+            except Exception:
+                await send_error(writer, "NOT_READY")
+                return
+            self._session_conns.add(sid)
+            self.note_session_reset(sid)
+            await send_frame(writer, TYPE_HELLO, b"")
+            await self._serve_commands(reader, writer, sid, buf)
+        except (ConnectionError, BrokenPipeError, asyncio.CancelledError):
+            pass
+        except Exception:
+            try:
+                await send_error(writer, "INTERNAL")
+            except Exception:
+                pass
+        finally:
+            if sid is not None:
+                self._session_conns.discard(sid)
+                self._last_push.pop(sid, None)
+                self._push_times.pop(sid, None)
+                self._proc_seq.pop(sid, None)
+            self._clients.discard(writer)
+            try:
+                writer.close()
+            except Exception:
+                pass
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     async def handle_connection(self, reader: asyncio.StreamReader,
                                 writer: asyncio.StreamWriter, sid: str) -> None:
@@ -311,78 +449,7 @@ class GatewayServer:
             self.note_session_reset(sid)
             await send_frame(writer, TYPE_HELLO, b"")
 
-            while True:
-                try:
-                    msg_type, payload = await read_frame(reader)
-                except asyncio.IncompleteReadError:
-                    break
-                except _ProtocolViolation as exc:
-                    await send_error(writer, exc.message)
-                    break
-                if msg_type == TYPE_HELLO:
-                    await send_error(writer, "BAD_STATE")
-                    break
-                if msg_type == TYPE_SET_SERVO:
-                    if len(payload) != 4:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    (servo,) = struct.unpack("<f", payload)
-                    if math.isfinite(servo):
-                        buffers.apply_input(buf, servo_deg=servo)
-                    continue
-                if msg_type == TYPE_SET_MOTORSPEED:
-                    if len(payload) != 8:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    left, right = struct.unpack("<ff", payload)
-                    if math.isfinite(left) and math.isfinite(right):
-                        buffers.apply_input(buf, left_mps=left, right_mps=right)
-                    continue
-                if msg_type == TYPE_GET_FB:
-                    if len(payload) != 0:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    await self._handle_get_fb(writer, buf)
-                    continue
-                if msg_type == TYPE_GET_IMU:
-                    if len(payload) != 0:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    await self._handle_get_imu(writer, buf)
-                    continue
-                if msg_type == TYPE_CAM_INIT:
-                    if len(payload) != CAM_INIT_STRUCT.size:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    width, height, mode, quality, _rsv = CAM_INIT_STRUCT.unpack(payload)
-                    err = validate_cam_config(buf.layout.raw_w, buf.layout.raw_h,
-                                              int(width), int(height), int(mode),
-                                              int(quality))
-                    if err:
-                        await send_error(writer, "BAD_CONFIG")
-                        continue
-                    try:
-                        buf.write_cam_config_request(int(width), int(height),
-                                                     int(mode), int(quality))
-                        try:
-                            buf.fb.invalidate(buf.reset_epoch(), 0)
-                        except Exception:
-                            pass
-                    except Exception:
-                        await send_error(writer, "INTERNAL")
-                        continue
-                    await send_frame(writer, TYPE_CAM_INIT_OK, CAM_INIT_STRUCT.pack(
-                        int(width), int(height), int(mode), int(quality), 0))
-                    continue
-                if msg_type == TYPE_PUT_PROC:
-                    err = self._handle_put_proc(sid, buf, payload)
-                    if err:
-                        await send_error(writer, err)
-                    continue
-                if msg_type in (TYPE_FB, TYPE_IMU, TYPE_ERROR, TYPE_CAM_INIT_OK):
-                    await send_error(writer, "BAD_STATE")
-                    break
-                await send_error(writer, "UNKNOWN_TYPE")
+            await self._serve_commands(reader, writer, sid, buf)
         except (ConnectionError, BrokenPipeError, asyncio.CancelledError):
             pass
         except Exception:
@@ -404,6 +471,82 @@ class GatewayServer:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    async def _serve_commands(self, reader: asyncio.StreamReader,
+                              writer: asyncio.StreamWriter, sid: str,
+                              buf: StateBuffer) -> None:
+        while True:
+            try:
+                msg_type, payload = await read_frame(reader)
+            except asyncio.IncompleteReadError:
+                break
+            except _ProtocolViolation as exc:
+                await send_error(writer, exc.message)
+                break
+            if msg_type == TYPE_HELLO:
+                await send_error(writer, "BAD_STATE")
+                break
+            if msg_type == TYPE_SET_SERVO:
+                if len(payload) != 4:
+                    await send_error(writer, "BAD_LEN")
+                    break
+                (servo,) = struct.unpack("<f", payload)
+                if math.isfinite(servo):
+                    buffers.apply_input(buf, servo_deg=servo)
+                continue
+            if msg_type == TYPE_SET_MOTORSPEED:
+                if len(payload) != 8:
+                    await send_error(writer, "BAD_LEN")
+                    break
+                left, right = struct.unpack("<ff", payload)
+                if math.isfinite(left) and math.isfinite(right):
+                    buffers.apply_input(buf, left_mps=left, right_mps=right)
+                continue
+            if msg_type == TYPE_GET_FB:
+                if len(payload) != 0:
+                    await send_error(writer, "BAD_LEN")
+                    break
+                await self._handle_get_fb(writer, buf)
+                continue
+            if msg_type == TYPE_GET_IMU:
+                if len(payload) != 0:
+                    await send_error(writer, "BAD_LEN")
+                    break
+                await self._handle_get_imu(writer, buf)
+                continue
+            if msg_type == TYPE_CAM_INIT:
+                if len(payload) != CAM_INIT_STRUCT.size:
+                    await send_error(writer, "BAD_LEN")
+                    break
+                width, height, mode, quality, _rsv = CAM_INIT_STRUCT.unpack(payload)
+                err = validate_cam_config(buf.layout.raw_w, buf.layout.raw_h,
+                                          int(width), int(height), int(mode),
+                                          int(quality))
+                if err:
+                    await send_error(writer, "BAD_CONFIG")
+                    continue
+                try:
+                    buf.write_cam_config_request(int(width), int(height),
+                                                 int(mode), int(quality))
+                    try:
+                        buf.fb.invalidate(buf.reset_epoch(), 0)
+                    except Exception:
+                        pass
+                except Exception:
+                    await send_error(writer, "INTERNAL")
+                    continue
+                await send_frame(writer, TYPE_CAM_INIT_OK, CAM_INIT_STRUCT.pack(
+                    int(width), int(height), int(mode), int(quality), 0))
+                continue
+            if msg_type == TYPE_PUT_PROC:
+                err = self._handle_put_proc(sid, buf, payload)
+                if err:
+                    await send_error(writer, err)
+                continue
+            if msg_type in (TYPE_FB, TYPE_IMU, TYPE_ERROR, TYPE_CAM_INIT_OK):
+                await send_error(writer, "BAD_STATE")
+                break
+            await send_error(writer, "UNKNOWN_TYPE")
 
     async def _handle_get_fb(self, writer: asyncio.StreamWriter, buf: StateBuffer) -> None:
         try:

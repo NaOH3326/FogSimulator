@@ -76,6 +76,10 @@ class SessionManager:
         self.db_path = self.data_dir / "fogsim.db"
         self.app_root = Path(app_root or Path(__file__).resolve().parents[1])
         self.max_sessions = int(os.environ.get("MAX_SESSIONS", "0") or 0)
+        try:
+            self.api_port = int(os.environ.get("FOGSIM_API_PORT", "31000") or 31000)
+        except ValueError:
+            self.api_port = 31000
         self.start_timeout = float(os.environ.get("FOGSIM_START_TIMEOUT", "120"))
         self.heartbeat_timeout = 5.0
         self.stall_timeout = 5.0
@@ -105,6 +109,7 @@ class SessionManager:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS sessions(
               id TEXT PRIMARY KEY,
+              api_token TEXT,
               world TEXT,
               vehicle TEXT,
               envconfig TEXT,
@@ -118,16 +123,24 @@ class SessionManager:
             );
             """)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
-            if "envconfig" not in cols:
-                conn.execute("ALTER TABLE sessions ADD COLUMN envconfig TEXT")
             if "token" in cols:
                 self._migrate_token_schema(conn)
+                cols = {r[1] for r in conn.execute(
+                    "PRAGMA table_info(sessions)").fetchall()}
+            if "envconfig" not in cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN envconfig TEXT")
+            if "api_token" not in cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN api_token TEXT")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_api_token "
+                "ON sessions(api_token) WHERE api_token IS NOT NULL")
 
     @staticmethod
     def _migrate_token_schema(conn: sqlite3.Connection) -> None:
         cols = [c for c in (
-            "id", "world", "vehicle", "envconfig", "status", "pgid",
-            "worker_pid", "created_at", "started_at", "stopped_at", "message",
+            "id", "api_token", "world", "vehicle", "envconfig", "status",
+            "pgid", "worker_pid", "created_at", "started_at", "stopped_at",
+            "message",
         )]
         old_cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
         use_cols = [c for c in cols if c in old_cols]
@@ -135,6 +148,7 @@ class SessionManager:
         conn.execute("""
             CREATE TABLE sessions(
               id TEXT PRIMARY KEY,
+              api_token TEXT,
               world TEXT,
               vehicle TEXT,
               envconfig TEXT,
@@ -204,6 +218,15 @@ class SessionManager:
             row = conn.execute(
                 "SELECT * FROM sessions WHERE id=? AND status NOT IN ('stopped','failed')",
                 (sid,)).fetchone()
+        return dict(row) if row else None
+
+    def get_active_by_api_token(self, token: str) -> Optional[Dict[str, Any]]:
+        if not isinstance(token, str) or not token:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM sessions WHERE api_token=? "
+                "AND status NOT IN ('stopped','failed')", (token,)).fetchone()
         return dict(row) if row else None
 
     def _update_status(self, sid: str, new: str, allowed: Tuple[str, ...],
@@ -287,6 +310,16 @@ class SessionManager:
                 return sid
         raise SessionError("could not allocate session id")
 
+    def _new_api_token(self) -> str:
+        for _ in range(50):
+            token = secrets.token_hex(16)
+            with self._connect() as conn:
+                if conn.execute(
+                        "SELECT 1 FROM sessions WHERE api_token=?",
+                        (token,)).fetchone() is None:
+                    return token
+        raise SessionError("could not allocate api token")
+
     def _find_world(self, name: str) -> Path:
         if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
             raise ValidationError(["invalid world name"])
@@ -317,6 +350,9 @@ class SessionManager:
         sid_dir = self.session_dir(sid)
         log_path = sid_dir / "worker.log"
         env = os.environ.copy()
+        for key in ("FOGSIM_API_HOST", "FOGSIM_API_PORT", "FOGSIM_TCP_API",
+                    "FOGSIM_API_TOKEN"):
+            env.pop(key, None)
         env["FOGSIM_SID"] = sid
         env["FOGSIM_SESSION"] = sid
         env["FOGSIM_API_SOCK"] = self.api_socket_path(sid)
@@ -363,6 +399,7 @@ class SessionManager:
         env_label, env_snapshot = self._resolve_envconfig(envconfig_name)
 
         sid = self._new_sid()
+        api_token = self._new_api_token()
         sid_dir = self.session_dir(sid)
         sid_dir.mkdir(parents=True, exist_ok=False)
         try:
@@ -373,6 +410,8 @@ class SessionManager:
                 json.dumps(env_snapshot, indent=2), encoding="utf-8")
             (sid_dir / "session.json").write_text(json.dumps({
                 "sid": sid,
+                "api_token": api_token,
+                "api_port": self.api_port,
                 "world": world_name, "vehicle": vehicle_name,
                 "envconfig": env_label,
                 "state_path": self.state_path(sid),
@@ -382,9 +421,9 @@ class SessionManager:
             now = utc_now()
             with self._connect() as conn:
                 conn.execute(
-                    "INSERT INTO sessions(id, world, vehicle, envconfig, status, created_at) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (sid, world_name, vehicle_name, env_label, "starting", now))
+                    "INSERT INTO sessions(id, api_token, world, vehicle, envconfig, status, created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (sid, api_token, world_name, vehicle_name, env_label, "starting", now))
             try:
                 pid = self._spawn_worker(sid, world_name, vehicle_name)
             except Exception as exc:

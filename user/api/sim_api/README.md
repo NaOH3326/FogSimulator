@@ -18,3 +18,5 @@ sim_api_send_processed
 ```
 
 多个句柄使用相同 socket path 和 session 时，内部复用同一条模拟器连接。`sim_api_open` 在参数为空时会读取 `FOGSIM_API_SOCK` / `FOGSIM_SESSION`，因此会话内程序可以直接自动连接当前会话。
+
+`socket_path` 也支持 TCP 端点，例如 `tcp://192.168.1.10:31000`（或 `host:port`），此时 `session` 参数应传入会话页显示的 `Token`。如果没有提供显式地址，也会回退读取 `FOGSIM_API_HOST` + `FOGSIM_API_PORT`（默认 31000）和 `FOGSIM_API_TOKEN`；`FOGSIM_API_SOCK` 仍然是会话内部 Unix socket 的首选。最外层 `c_api` / `py_api` 函数和结构体没有新增或改名。

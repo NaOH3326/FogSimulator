@@ -14,7 +14,7 @@ FOGSIM_RENDERER=software docker compose up -d
 FOGSIM_WEB_PORT=18000 docker compose up -d
 ```
 
-容器里的网页服务监听 8000；下位机 API 不再监听 TCP 端口，而是每个会话一个 Unix socket `/dev/shm/fogsim/<sid>/api.sock`。compose 给 `/dev/shm` 分配了 4 GB，单个会话的共享内存大约占 24 MB。
+容器里的网页服务监听 8000；会话内部程序使用每个会话一个 Unix socket `/dev/shm/fogsim/<sid>/api.sock`，同时恢复外部 TCP API 监听 31000（compose 映射 `${FOGSIM_API_HOST_PORT:-31000}:31000`）。外部板卡用会话页显示的 `API` 地址和 `Token` 连接；`FOGSIM_TCP_API=0` 可以关闭 TCP，只保留内部 Unix socket。compose 给 `/dev/shm` 分配了 4 GB，单个会话的共享内存大约占 24 MB。
 
 入口脚本会先把 `data/`、`/home/fogsim`、`/tmp/fogsim` 的属主改成 `FOGSIM_UID:FOGSIM_GID`，然后降权运行服务。如果宿主机用户不是 1000，可以用：
 
@@ -37,6 +37,10 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | `FOGSIM_MJPEG_QUALITY` | 网页 MJPEG 质量 | `88` |
 | `FOGSIM_ALGO_TIMEOUT_MS` | Algo View 多久没有新帧显示 NO SIGNAL | `1000` |
 | `FOGSIM_SEED_SAMPLES` | 启动时补全内置样例，设为 0 可关闭 | `1` |
+| `FOGSIM_TCP_API` | 是否启用外部 TCP API，`0` 关闭 | `1` |
+| `FOGSIM_API_HOST` | 外部 TCP API 监听地址 | `0.0.0.0` |
+| `FOGSIM_API_PORT` | 容器内外部 TCP API 端口 | `31000` |
+| `FOGSIM_API_HOST_PORT` | 宿主机映射到 31000 的端口 | `31000` |
 | `FOGSIM_SDK_DIR` | 预编译 SDK 的安装前缀 | `/opt/fogsim` |
 | `FOGSIM_SANDBOX` | 编译沙箱后端：`auto`、`nsjail`、`bwrap` 或 `local`（仅开发/测试） | `auto` |
 | `FOGSIM_COMPILE_TIMEOUT` | 编译墙钟超时（秒） | `30` |

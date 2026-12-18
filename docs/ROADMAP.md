@@ -33,9 +33,9 @@ FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用�
 | --- | --- |
 | 用户规模 | 只有少数可信用户，不做独立账号注册和管理员后台 |
 | 认证 | 单一强密码登录 + HTTPS + 登录限流 + 全路由鉴权 |
-| 外部接口 | 默认仅暴露 portal HTTPS；保留面向外部板卡（如龙芯 2K0300 跑 C 代码验证能效）的受控远程接入能力，默认关闭、按需启用；不保留无鉴权的公网 31000/frp 暴露，具体远程 transport 待确认 |
+| 外部接口 | 保留并恢复原二进制 TCP API（默认容器 31000，compose 映射 31000），供 MCU / 龙芯 2K0300 等外部板卡远程接入仿真器；使用每会话随机 `api_token` 鉴权，`FOGSIM_TCP_API=0` 可关闭；会话内部仍使用 Unix socket |
 | 会话标识 | 自动生成 `sid`，页面使用 `/s/<sid>`，不再有用户填写的 token |
-| 会话连接 | 每个 session 一个 Unix socket，程序/终端通过环境变量自动连接 |
+| 会话连接 | 每个 session 一个 Unix socket，程序/终端通过环境变量自动连接；外部板卡可通过 TCP 31000 + 每会话 Token 连接同一会话 |
 | 仿真启动 | 进入 session 自动启动，不需要手动点 Start |
 | 代码上传 | 每次上传完全覆盖 workspace，不保留历史版本，历史由用户自己管理 |
 | 重新上传 | 允许，在同一 session 内覆盖代码并重新编译运行 |
@@ -115,7 +115,7 @@ FOGSIM_SESSION=<sid>
 FOGSIM_API_SOCK=/dev/shm/fogsim/<sid>/api.sock
 ```
 
-`sim_api` 优先使用 `FOGSIM_API_SOCK` 连接 Unix socket，不再需要用户填写 host/port/token。协议仍使用现有帧格式；HELLO 中的会话标记仅用于一致性检查，不作为秘密凭证。
+`sim_api` 优先使用 `FOGSIM_API_SOCK` 连接 Unix socket，同时保留外部 TCP 接入：`socket_path` 可传 `tcp://host:31000`，`session` 传会话 `Token`；或使用 `FOGSIM_API_HOST` / `FOGSIM_API_PORT` / `FOGSIM_SESSION`（`FOGSIM_API_TOKEN` 同样可作为 Token）。协议仍使用现有帧格式；Unix socket HELLO 的会话标记仅用于一致性检查，TCP HELLO 的标记作为每会话秘密 Token 鉴权，不作为 `c_api` / `py_api` 的新增字段或函数。
 
 socket 生命周期：
 
@@ -126,7 +126,7 @@ socket 生命周期：
 ### 4.3 安全暴露
 
 - 公网只暴露 portal 的 HTTPS；
-- 默认不映射 31000；外部板卡远程接入模式另行按需启用并鉴权；
+- compose 映射 31000 作为外部板卡 TCP API，必须使用每会话 Token 鉴权并限制在可信网络/防火墙后；不需要时可移除映射并设置 `FOGSIM_TCP_API=0`；
 - 不映射 ttyd 端口；
 - 不暴露 Unix socket；
 - 不暴露 nsjail 进程；
@@ -371,7 +371,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
   - 登录接口限流，防止暴力尝试；
   - 所有页面、API、WebSocket、文件下载、Shell 代理统一鉴权；
   - session cookie 设置 `HttpOnly`、`SameSite`，HTTPS 下设置 `Secure`；
-  - 不暴露 31000、ttyd、nsjail、Unix socket；
+  - 31000 外部 TCP API 默认按需开放给受控板卡网络，不外露无鉴权端口；ttyd、nsjail、Unix socket 不直接暴露；
   - 不挂载 `/data` 到沙箱，不泄漏 portal 环境变量。
 - 如果以后需要区分用户，再加配置文件静态用户列表，不引入注册/管理后台。
 
@@ -449,9 +449,9 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 3.6：外部板卡远程接入
 
-- [ ] 保留面向龙芯 2K0300 等外部板卡的远程仿真接入能力：板卡侧运行 C 程序读取相机/IMU、下发控制，用于能效测试；
-- [ ] 不改变 `c_api` / `py_api` 最外层接口，在 `sim_api` 内部增加远程 transport（TCP 或 WebSocket/HTTP，具体形态按需求确认）；
-- [ ] 默认关闭，按需启用，复用会话鉴权、限流和访问日志，禁止无鉴权公网 31000 暴露；
+- [x] 保留面向龙芯 2K0300 等外部板卡的远程仿真接入能力：板卡侧运行 C 程序读取相机/IMU、下发控制，用于能效测试；
+- [x] 不改变 `c_api` / `py_api` 最外层接口，在 `sim_api` 内部恢复二进制 TCP transport；
+- [x] 默认通过 compose 启用 TCP 31000，使用每会话随机 `api_token` 鉴权，支持 `FOGSIM_TCP_API=0` 关闭；后续再补限流和访问日志；
 - [ ] 提供板卡侧最小接入示例并验证端到端时延与可测性。
 
 ### 阶段 4：只读 Shell 与会话页面

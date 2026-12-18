@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 typedef struct {
-    const char *socket_path; /**< @brief Unix socket 路径；为空时读取 FOGSIM_API_SOCK */
-    const char *session;     /**< @brief 会话标记；为空时读取 FOGSIM_SESSION */
+    const char *socket_path; /**< @brief Unix socket 路径或 tcp://host:port；为空时读取 FOGSIM_API_SOCK 或 FOGSIM_API_HOST/PORT */
+    const char *session;     /**< @brief 会话标记/TCP Token；为空时读取 FOGSIM_SESSION 或 FOGSIM_API_TOKEN */
     int32_t timeout_s;       /**< @brief 通信超时，单位秒 */
 } c_api_sim_config_t;
 

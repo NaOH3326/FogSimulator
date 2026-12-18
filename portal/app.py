@@ -52,6 +52,20 @@ from worker.state import FMT_JPEG
 HERE = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(HERE / "templates"))
 
+
+def static_url(name: str) -> str:
+    """Return a versioned /static URL so upgraded JS/CSS is not cache-stale."""
+    path = HERE / "static" / name
+    try:
+        st = path.stat()
+        version = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+    except OSError:
+        version = "0"
+    return f"/static/{name}?v={version}"
+
+
+TEMPLATES.env.globals["static_url"] = static_url
+
 _MJPEG_CACHE: "OrderedDict[Tuple[Any, ...], bytes]" = OrderedDict()
 _MJPEG_LOCK = threading.Lock()
 _MJPEG_CACHE_MAX = 128
@@ -128,8 +142,15 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         manager.seed_samples()
         manager.reconcile()
         manager.start_monitor()
-        gateway = GatewayServer(manager)
+        host = os.environ.get("FOGSIM_API_HOST", "0.0.0.0")
+        try:
+            port = int(os.environ.get("FOGSIM_API_PORT", str(manager.api_port)))
+        except ValueError:
+            port = manager.api_port
+        gateway = GatewayServer(manager, host=host, port=port)
         await gateway.start()
+        if gateway.tcp_enabled:
+            manager.api_port = gateway.bound_port
         app.state.gateway = gateway
         app.state.retention_task = asyncio.create_task(retention_loop())
         try:
@@ -152,7 +173,8 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def base_ctx(request: Request) -> Dict[str, Any]:
-        return {"request": request}
+        return {"request": request, "api_host": public_host(request),
+                "api_port": manager.api_port}
 
     def render_index(request: Request, error: Optional[str] = None, status: int = 200):
         return TEMPLATES.TemplateResponse(
@@ -391,6 +413,9 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             "sid": sid, "world": row.get("world"),
             "vehicle": row.get("vehicle"), "status": row.get("status"),
             "envconfig": row.get("envconfig"),
+            "host": public_host(request),
+            "api_port": manager.api_port,
+            "api_token": row.get("api_token"),
             "api_sock": info.get("api_sock"),
             "renderer": info.get("renderer"),
             "renderer_note": info.get("renderer_note")})

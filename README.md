@@ -18,12 +18,12 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 FOGSIM_RENDERER=software docker compose up -d
 ```
 
-浏览器打开 `http://localhost:8000`，如果宿主机端口被占用，可以用 `FOGSIM_WEB_PORT` 改映射端口。外部 TCP 31000 接口已移除，程序通过当前会话的 Unix socket `/dev/shm/fogsim/<sid>/api.sock` 自动连接。登录密码来自 `compose.yaml` 里的 `FOGSIM_PASSWORD`，默认是 `team-password`。
+浏览器打开 `http://localhost:8000`，如果宿主机端口被占用，可以用 `FOGSIM_WEB_PORT` 改映射端口。会话内部程序通过 Unix socket `/dev/shm/fogsim/<sid>/api.sock` 自动连接；同时恢复外部 TCP API（容器 31000，宿主机端口可用 `FOGSIM_API_HOST_PORT` 覆盖），供 MCU / 龙芯等外部板卡连接。会话页会显示 `API: <host>:<port>` 和该会话的 `Token`，外部程序用 Token 完成 HELLO 鉴权。登录密码来自 `compose.yaml` 里的 `FOGSIM_PASSWORD`，默认是 `team-password`。
 
 登录之后的大致流程：
 
 1. 在首页选择 World（例如 `national2025`）、Vehicle（`demo_car`），按需选择 Envconfig，不选就是理想环境。会话标识自动生成，不需要填写 Token，直接点击 Start。
-2. 等会话状态变成 `running`，会话页会显示会话标识、所用环境、渲染器和日志入口。
+2. 等会话状态变成 `running`，会话页会显示会话标识、API 地址、API Token、所用环境、渲染器和日志入口。
 3. 会话页的三个视图上下排列：Free View 是自由相机，左键环绕、右键平移、滚轮缩放，不受雾影响；Camera View 是车载相机画面，与 `GET_FB` 返回的 JPEG 同源；Algo View 显示下位机通过 `PUT_PROC` 推回的处理结果，没有数据或超时的时候显示 NO SIGNAL。
 4. 页面按钮可以暂停、恢复、复位和停止会话。会话列表里可以删除已结束的记录；运行中的会话可以先 Stop & Delete，也可以用 Clear finished 清理全部已结束会话。
 5. 会话页下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，上传会完全覆盖会话 `workspace/`；点击“编译”后在沙箱中构建，结果显示在 `compile.log`，构建元数据写入 `build.json`。自动运行和只读 shell 会在后续阶段接入。
@@ -55,7 +55,8 @@ FOGSIM_RENDERER=software docker compose up -d
 
 ```bash
 # 独立跑圈示例（先在网页里创建 national2025 + demo_car 会话）
-# 程序使用 FOGSIM_API_SOCK / FOGSIM_SESSION 自动连接当前会话
+# 会话内部程序使用 FOGSIM_API_SOCK / FOGSIM_SESSION 自动连接当前会话
+# 外部板卡可以连接 <host>:31000；示例程序也支持传入 tcp://<host>:31000 <token>
 make -C user/api/sim_api all
 docker compose exec -it fogsim bash
 python3 user/examples/py/lap_demo.py

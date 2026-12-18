@@ -37,7 +37,10 @@ def test_create_session_reentry_limit_and_spawn_failure(manager):
     info = json.loads((sid_dir / "session.json").read_text())
     assert info["state_path"] == manager.state_path(sid)
     assert info["api_sock"] == manager.api_socket_path(sid)
-    assert "token" not in info and "api_port" not in info  # legacy keys removed
+    assert len(info["api_token"]) == 32
+    assert info["api_port"] == manager.api_port
+    assert row["api_token"] == info["api_token"]
+    assert "token" not in info  # legacy user-supplied token key remains removed
     assert len(rec.calls) == 1
     cmd, kwargs = rec.calls[0]
     assert cmd[1:3] == ["-m", "worker.session"] and str(sid_dir) in cmd

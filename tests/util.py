@@ -46,14 +46,15 @@ class SpawnRecorder:
 def insert_session(manager: SessionManager, sid: str = "aaaa0001",
                    status: str = "running", world: str = "demo",
                    vehicle: str = "demo_car", created_at: Optional[str] = None,
-                   pid: Optional[int] = None, pgid: Optional[int] = None) -> Dict[str, Any]:
+                   pid: Optional[int] = None, pgid: Optional[int] = None,
+                   api_token: Optional[str] = None) -> Dict[str, Any]:
     now = created_at or utc_now()
     with manager._connect() as conn:
         conn.execute(
-            "INSERT INTO sessions(id, world, vehicle, status, pgid, worker_pid, created_at) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (sid, world, vehicle, status, pgid if pgid is not None else pid,
-             pid, now))
+            "INSERT INTO sessions(id, api_token, world, vehicle, status, pgid, "
+            "worker_pid, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (sid, api_token, world, vehicle, status,
+             pgid if pgid is not None else pid, pid, now))
     return manager.get_by_sid(sid)
 
 

@@ -46,11 +46,11 @@ static err_code_t map_sim_error(int32_t rc) {
 static err_code_t open_sim(const c_api_sim_config_t *cfg, void **out_ctx) {
     if (!cfg || !out_ctx) return ERR_INVALID_PARAM;
     *out_ctx = NULL;
-    const char *sock = cfg->socket_path;
-    if (!sock || !*sock) sock = getenv("FOGSIM_API_SOCK");
-    const char *session = cfg->session;
-    if (!session || !*session) session = getenv("FOGSIM_SESSION");
-    if (!sock || !*sock) return ERR_INVALID_PARAM;
+    /* sim_api_open resolves explicit values, then FOGSIM_API_SOCK / FOGSIM_API_HOST /
+       FOGSIM_API_PORT / FOGSIM_SESSION / FOGSIM_API_TOKEN. Keep this layer thin so
+       c_api and py_api share the same UDS/TCP selection rules. */
+    const char *sock = cfg->socket_path ? cfg->socket_path : "";
+    const char *session = cfg->session ? cfg->session : "";
     sim_api_ctx_t *ctx = NULL;
     int32_t rc = sim_api_open(sock, session, cfg->timeout_s, &ctx);
     if (rc != SIM_API_OK) return map_sim_error(rc);
