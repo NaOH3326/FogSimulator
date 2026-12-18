@@ -1911,11 +1911,9 @@ int main(int argc, char** argv) {
     if (!gray) { fprintf(stderr, "jpeg decode failed (%u bytes)\n", meta_bytes); continue; }
     LaneObservation obs;
     analyze_lane(gray, 1, iw, ih, &obs);
-    c_api_imu_runtime_t imu;
-    memset(&imu, 0, sizeof(imu));
     int have_imu = c_api_get_imu(&imu_h) == 0;
     double ds = 0.0, dpsi = 0.0, dt_sim = 0.0;
-    odom_step(&odom, meta_capture_ns, have_imu, &imu, last_left_cmd,
+    odom_step(&odom, meta_capture_ns, have_imu, &imu_r, last_left_cmd,
               last_right_cmd, &ds, &dpsi, &dt_sim);
     RouteProj proj;
     memset(&proj, 0, sizeof(proj));
