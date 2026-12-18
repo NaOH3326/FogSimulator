@@ -255,7 +255,7 @@ python3 user/examples/py/lap_demo.py /dev/shm/fogsim/<sid>/api.sock <sid>
 网页上传验证时：
 
 - Python 老赛道示例可以直接上传单个文件 `user/examples/py/lap_demo.py`，上传后自动编译，点击页面“运行程序”后开始跑圈。
-- C 老赛道示例打包为可直接上传的 `examples/lap_demo_c_upload.zip`（内含 `lap_demo.c`、`stb_image.h`、`fogsim_jpeg.h`、`national2025_route.h` 和 `fogsim.json`）；上传后自动编译，点击“运行程序”执行 `./build/lap_demo --local --speed 2.0 --timeout 45`（相机局部跟踪模式，可用于任意世界/赛道；需要 national2025 全局路线时可在 `fogsim.json` 的 `run` 中去掉 `--local` 或使用 `run.sh`）。
+- C 老赛道示例打包为可直接上传的 `examples/lap_demo_c_upload.zip`（内含 `lap_demo.c`、`stb_image.h`、`fogsim_jpeg.h`、`national2025_route.h` 和 `fogsim.json`）；默认按 `national2025` 全局路线运行，上传后自动编译，点击“运行程序”执行 `./build/lap_demo --speed 2.0 --timeout 45`。如果需要用于其他自定义赛道，可在 `fogsim.json` 的 `run` 中加 `--local` 切换为相机局部跟踪模式。
 - 页面“停止程序”只杀当前用户程序，不影响仿真；停止后可以直接再次点击“运行程序”，无需 Reset。上传/编译/运行不会自动停止或 Reset 仿真；是否 Reset 由用户点击页面 Reset 按钮决定。
 
 可选参数有 `--speed`（默认 2.0 m/s）、`--lateral-accel`（默认 12.0）、`--max-servo`（默认 45°）、`--timeout`（默认 60 秒）、`--no-proc`、`--proc-every` 和 `--debug`。程序会请求 640×360 彩色画面，识别赛道边界并做局部路径跟踪，默认每帧把 320×180 的调试叠图推回 Algo View。这是局部中心线跟踪，在交叉口会按画面自然选路，通常跑的是短路。
