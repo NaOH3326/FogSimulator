@@ -1,0 +1,425 @@
+# FogSim 项目规划与实施路线
+
+本文记录 FogSim 下一阶段的目标、已定方案、组件选型和分阶段任务。开发阶段不保留旧接口兼容性，方案可以直接按当前目标收敛。
+
+## 1. 目标与边界
+
+FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用方式从“用户在自己的电脑上通过公网连接 31000 控制仿真器”调整为：
+
+```text
+用户浏览器
+  -> 上传代码到服务器
+  -> 服务器在本地沙箱中编译
+  -> 服务器本机启动用户程序
+  -> 用户程序自动连接当前 session 的仿真器
+  -> 用户通过网页查看画面、状态、日志和录像
+```
+
+核心目标：
+
+- 公网只承载网页、上传、日志/录像下载和 MJPEG 观看，不承载实时控制环路；
+- 控制环路完全留在服务器本机，消除公网 RTT、抖动和带宽对控制的影响；
+- 用户上传已有代码库，平台只保证 `c_api` / `py_api` 调用兼容；
+- 仿真在用户进入 session 后自动启动；
+- 上传代码后自动编译，编译成功后自动运行；
+- 编译错误或程序崩溃时杀死程序并停止仿真，但保留只读终端提示；
+- 退出 session 时清理全部会话数据；
+- 服务对公网开放，但只允许可信用户进入。
+
+## 2. 已定决策
+
+| 主题 | 决策 |
+| --- | --- |
+| 用户规模 | 只有少数可信用户，不做独立账号注册和管理员后台 |
+| 认证 | 单一强密码登录 + HTTPS + 登录限流 + 全路由鉴权 |
+| 外部接口 | 移除公网 31000 / frp / token 模式，不保留外部控制客户端 |
+| 会话标识 | 自动生成 `sid`，页面使用 `/s/<sid>`，不再有用户填写的 token |
+| 会话连接 | 每个 session 一个 Unix socket，程序/终端通过环境变量自动连接 |
+| 仿真启动 | 进入 session 自动启动，不需要手动点 Start |
+| 代码上传 | 每次上传完全覆盖 workspace，不保留历史版本，历史由用户自己管理 |
+| 重新上传 | 允许，在同一 session 内覆盖代码并重新编译运行 |
+| 编译失败 | 杀死编译进程，停止仿真，保留只读终端和编译日志，可重新上传 |
+| 程序崩溃/超时 | 杀死程序进程组，停止仿真，保留只读终端和运行日志，可重新上传 |
+| 程序正常退出 | 结束本次运行，停止仿真，保留只读终端和日志 |
+| Shell | 浏览器只读终端，不允许输入命令或手动执行程序；刷新后新开 shell |
+| 退出会话 | 清理仿真、代码、构建产物、日志、录像、socket、共享内存和数据库记录 |
+| C/C++ | 只提供标准库 + 平台 SDK；第三方库由用户随代码自行解决 |
+| Python | 预装固定包集合，运行时不联网安装 |
+| 编译沙箱 | nsjail；编译和运行都隔离 |
+| 浏览器终端 | ttyd（只读模式） |
+| 录像 | FFmpeg 服务端录制，退出会话时清除 |
+| 工具链 | GCC/G++ 13、Make、CMake、Ninja、Python 3.12 |
+| 硬件 | 22GB DDR5 + AMD AI 7 H350，优先硬件渲染，初始 `MAX_SESSIONS=2` |
+| 仿真模式 | `WEBOTS_MODE=realtime` |
+| 外部连接 | 不保留 |
+
+## 3. 总体架构
+
+```text
+浏览器
+  | HTTPS + 登录态
+  v
+portal (FastAPI)
+  |-- 会话管理 / SQLite / workspace
+  |-- 只读终端代理 (/s/<sid>/shell/)
+  |-- MJPEG / 日志 / 录像下载
+  |-- 构建任务编排
+  |-- GatewayServer（每 session 一个 Unix socket）
+  |
+  |-- /dev/shm/fogsim/<sid>/state.bin  <--> worker / Webots / car_bridge
+  |-- /dev/shm/fogsim/<sid>/api.sock   <--> 用户程序
+  |
+  |-- nsjail 编译沙箱 -> compile.log -> 编译产物
+  |-- nsjail 运行沙箱 -> controller.log -> 自动连接 api.sock
+  |-- ttyd（只读，session 级，不随仿真停止而退出）
+  |-- FFmpeg（录像）
+```
+
+进程归属：
+
+- `portal`：HTTP 服务、会话管理、GatewayServer、编译/运行编排；
+- `worker`：一个 session 一个仿真 worker，管理 Webots、Xvfb、后处理和 `state.bin`；
+- `ttyd`：session 级独立只读终端，simulation worker 停止时不能被一起杀掉；
+- `nsjail`：编译任务和用户程序各自独立进程组；
+- 所有子进程在退出 session 时统一清理。
+
+## 4. 会话与连接
+
+### 4.1 会话标识
+
+- 创建 session 时自动生成 `sid`；
+- 页面和内部接口统一使用 `sid`；
+- 去掉 `token` 字段、token 输入、token 校验和 token 唯一索引；
+- 数据库可以按开发阶段直接重建，不保留旧数据。
+
+### 4.2 会话内部自动连接
+
+每个 session 的 Unix socket：
+
+```text
+<FOGSIM_SHM_DIR>/<sid>/api.sock
+```
+
+默认 `<FOGSIM_SHM_DIR>` 是 `/dev/shm/fogsim`，即：
+
+```text
+/dev/shm/fogsim/<sid>/api.sock
+```
+
+自动注入环境变量：
+
+```text
+FOGSIM_SESSION=<sid>
+FOGSIM_API_SOCK=/dev/shm/fogsim/<sid>/api.sock
+```
+
+`sim_api` 优先使用 `FOGSIM_API_SOCK` 连接 Unix socket，不再需要用户填写 host/port/token。协议仍使用现有帧格式；HELLO 中的会话标记仅用于一致性检查，不作为秘密凭证。
+
+socket 生命周期：
+
+- 跟随 session 存在，不跟随 Webots worker；
+- 仿真停止但 session 仍存在时，socket 可以保留并返回未就绪；
+- 退出 session 时关闭 listener、删除 socket 文件和目录。
+
+### 4.3 安全暴露
+
+- 公网只暴露 portal 的 HTTPS；
+- 不映射 31000；
+- 不映射 ttyd 端口；
+- 不暴露 Unix socket；
+- 不暴露 nsjail 进程；
+- 所有页面、WebSocket、上传、日志、录像接口都必须通过登录鉴权。
+
+## 5. 编译系统
+
+### 5.1 组件
+
+采用以下开源组件和工具：
+
+| 组件 | 许可证 | 用途 |
+| --- | --- | --- |
+| nsjail | Apache-2.0 | 编译和运行沙箱：namespaces、cgroups、rlimit、seccomp、bind mount |
+| GCC / G++ 13 | GPL（工具链） | C/C++ 编译器 |
+| Make / CMake / Ninja | 各自开源许可证 | 构建工具 |
+| Python 3.12 | PSF | 固定预装包环境 |
+| ttyd | MIT | 只读浏览器终端 |
+| FFmpeg | LGPL/GPL（按发行版构建） | 服务端录像 |
+| 标准库 zip/tar | Python 标准库 | 上传压缩包处理 |
+
+不采用：
+
+- Judge0、Piston：面向一次性 stdin/stdout 判题，不返回编译产物，不适合长时交互仿真和会话 socket；
+- Compiler Explorer：面向编译结果探索，不是通用构建服务；
+- 自研沙箱/PTY/视频编码器。
+
+### 5.2 工具链与依赖边界
+
+- C/C++：
+  - 只提供标准 C/C++ 库；
+  - 平台提供 `c_api` / `sim_api` 头文件和预编译库，不属于第三方库；
+  - 不预装 OpenCV、Eigen、Boost 等第三方库；
+  - 用户已有代码依赖的第三方库由用户随源码上传或自行静态链接；
+  - 默认 C11 / C++17，可通过构建配置调整。
+- Python：
+  - 固定预装包，初步为 `numpy`、`opencv-python-headless`、`scipy`、`Pillow`、`PyYAML`；
+  - 运行和编译阶段都不执行 `pip install`，不访问网络；
+  - 不执行任意 `setup.py`，入口由构建配置或默认规则确定；
+  - 第三方 Python 依赖不在平台保证范围内。
+
+### 5.3 平台 SDK
+
+镜像内预编译好 SDK，用户工程不需要重复编译 SDK 源码：
+
+```text
+/opt/fogsim/include/c_api.h
+/opt/fogsim/include/sim_api.h
+/opt/fogsim/lib/libfogsim_c_api.a
+/opt/fogsim/lib/libsim_api.a
+/opt/fogsim/lib/libsim_api.so
+```
+
+C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工程通过 `PYTHONPATH` 和 `SIM_API_LIB` 使用 `py_api`。
+
+### 5.4 构建契约
+
+- 上传单个源码文件或压缩包到 session workspace；
+- 支持以下方式，优先级从高到低：
+  1. `fogsim.json` manifest 指定的构建/运行命令；
+  2. `build.sh` / `run.sh`；
+  3. 自动识别 `CMakeLists.txt`（CMake + Ninja）或 `Makefile`；
+  4. 单文件 C/C++ 自动用固定命令编译，Python 直接作为入口运行。
+- manifest 至少包含语言、构建命令、运行命令，示例：
+
+```json
+{
+  "language": "cpp",
+  "build": [
+    "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release",
+    "cmake --build build -j2"
+  ],
+  "run": "./build/car"
+}
+```
+
+- 平台在编译命令中提供 SDK include/lib 环境，不要求用户修改自己的 API 调用；
+- 构建在 nsjail 中执行：
+  - 只读挂载工具链、SDK；
+  - workspace/build 目录可写；
+  - `/tmp` 使用 tmpfs；
+  - 不挂载 `/data`，不暴露 portal 环境变量；
+  - 禁用网络；
+  - 限制 CPU、内存、进程数、文件大小和墙钟时间；
+- 构建日志合并 stdout/stderr 写入 `compile.log`，去掉 ANSI 颜色并限制大小；
+- 构建失败不启动仿真。
+
+### 5.5 运行沙箱
+
+用户程序在独立 nsjail 中运行：
+
+- 只读挂载编译产物、workspace 必要数据、Python 预装环境和 SDK；
+- **只挂载当前会话的 `api.sock`**，不挂载 `state.bin`，避免用户程序直接读写共享内存；
+- 注入 `FOGSIM_SESSION`、`FOGSIM_API_SOCK`；
+- `/tmp` 可写，其余尽量只读；
+- 独立进程组，限制 CPU、内存、进程数和运行时间；
+- stdout/stderr 写入 `controller.log`；
+- Stop、崩溃或退出 session 时杀整个进程组。
+
+### 5.6 资源与超时策略
+
+针对 22GB DDR5 + AMD AI 7 H350：
+
+- 使用 `compose.gpu.yaml` 映射 `/dev/dri`；
+- `FOGSIM_RENDERER=auto`，优先 AMD iGPU 硬件渲染，失败回退软件渲染；
+- `WEBOTS_MODE=realtime`；
+- 初始 `MAX_SESSIONS=2`，实测后调整；
+- 编译并发限制 1–2；
+- 建议默认超时：
+  - 仿真启动：90s；
+  - 编译：30s；
+  - 单次程序运行：120s；
+- 编译成功后自动启动仿真和程序，避免用户手动等待；
+- 编译失败直接返回，不启动 Webots；
+- 重新上传时先停止旧程序/仿真，编译成功后自动重启。
+
+## 6. 会话生命周期与错误处理
+
+```text
+创建 session / 进入 session
+  -> 自动启动仿真 worker（无需手动 Start）
+  -> 启动只读 ttyd 终端
+  -> 等待用户上传代码
+
+上传代码
+  -> 停止当前程序与仿真
+  -> 原子替换 workspace（完全覆盖，不保留历史）
+  -> nsjail 编译
+     -> 失败：写 compile.log，保持仿真停止，只读终端保留提示
+     -> 成功：启动仿真，等待就绪，自动运行程序
+
+程序运行中
+  -> 连接 api.sock 自动控制小车
+  -> 正常退出：归零控制，停止仿真，保留只读终端与日志
+  -> 崩溃/信号/超时：杀程序进程组，停止仿真，保留只读终端与日志
+
+退出 session
+  -> 停止程序、编译、仿真、ttyd、录像
+  -> 删除 workspace、产物、日志、录像、socket、state.bin、数据库记录
+```
+
+规则：
+
+- 刷新页面：只重新建立只读终端连接，不清理 session，不影响正在运行的仿真；
+- 刷新或重连后新开 shell，不保留旧终端状态；
+- 只读 Shell 不允许键盘输入，不能手动编译或运行程序；
+- 只读终端显示服务端推送的提示、编译日志、运行状态和错误信息；
+- 同一 session 同时只允许一个受控用户程序连接；
+- 退出 session 需要显式按钮；浏览器直接关闭页面无法可靠区分刷新与离开，可辅以心跳超时清理。
+
+## 7. Shell 与页面
+
+- Session 页面将只读终端与 Algo View / 回传并排放置；
+- 终端使用 ttyd，运行在只读模式（不启用 `-W`），每个 session 一个 ttyd，或由服务端向只读终端注入日志；
+- FastAPI 提供：
+  - `/s/<sid>/shell/` 的 HTTP/WebSocket 反向代理；
+  - 登录态校验；
+  - 终端刷新即新开；
+- 终端工作目录为 session workspace；
+- 终端注入 `FOGSIM_SESSION` / `FOGSIM_API_SOCK` / SDK 环境；
+- 终端不随仿真停止而退出，退出 session 时统一清理；
+- 不做 tmux 持久化，不保留历史终端。
+
+## 8. 日志
+
+- 区分：
+  - `compile.log`：编译输出；
+  - `controller.log`：用户程序 stdout/stderr；
+  - `worker.log` / `webots.log` / `events.log`：仿真器日志；
+- 捕获要求：
+  - stdout/stderr 并发持续读取，避免管道装满阻塞用户程序；
+  - Python 使用 `-u` / `PYTHONUNBUFFERED=1`；
+  - C/C++ 管道缓冲问题通过 `stdbuf` 或只读 PTY 方案处理；
+  - 日志按纯文本转义展示，不能作为 HTML 注入；
+  - 限制单文件大小，超出后截断并保留尾部；
+  - 记录每次运行开始、结束、退出码和信号；
+  - 退出 session 时全部删除。
+
+## 9. 录像
+
+- 服务端使用 FFmpeg 从共享内存帧录制；
+- 首期默认录 Camera View；
+- 输出到 `data/sessions/<sid>/recordings/`；
+- 页面提供开始/停止录制和下载；
+- 录制不阻塞控制循环，队列满丢帧；
+- 限制分辨率、帧率、时长、文件大小和并发录制数；
+- 程序崩溃、仿真停止或退出 session 时结束录制；
+- 退出 session 时录像随会话数据一起清理，下载需在退出前完成。
+
+## 10. 认证与公网安全
+
+- 目标用户是少数可信用户，不做独立账号注册和管理员后台；
+- 方案：单一强密码登录；
+- 必须满足：
+  - `FOGSIM_PASSWORD` 使用高强度随机密码；
+  - 公网入口使用 HTTPS 反向代理；
+  - 登录接口限流，防止暴力尝试；
+  - 所有页面、API、WebSocket、文件下载、Shell 代理统一鉴权；
+  - session cookie 设置 `HttpOnly`、`SameSite`，HTTPS 下设置 `Secure`；
+  - 不暴露 31000、ttyd、nsjail、Unix socket；
+  - 不挂载 `/data` 到沙箱，不泄漏 portal 环境变量。
+- 如果以后需要区分用户，再加配置文件静态用户列表，不引入注册/管理后台。
+
+## 11. 组件选型结论
+
+保留：
+
+- nsjail：编译/运行沙箱；
+- GCC/G++/Make/CMake/Ninja：工具链和构建；
+- ttyd：只读浏览器终端；
+- FFmpeg：录像；
+- xterm.js（ttyd 内置）：终端前端；
+- Python 标准库 zip/tar + FastAPI UploadFile：上传处理；
+- Python subprocess/asyncio：进程和日志管理，不引入大框架。
+
+不采用：
+
+- Judge0、Piston：一次性判题模型，不适合长时交互和产物/连接需求；
+- Compiler Explorer：编译探索工具，不是通用构建服务；
+- 自研 namespaces/chroot/沙箱；
+- 自研终端 PTY/WebSocket 前端；
+- 自研视频编码器；
+- 自建账号系统和管理员后台。
+
+## 12. 分阶段实施清单
+
+### 阶段 0：规划文档（本文件）
+
+- [x] 固化目标、已定决策、运行策略、组件选型；
+- [x] 在 README 中增加规划文档入口。
+
+### 阶段 1：会话标识与内部连接
+
+- [ ] 去掉用户 token 输入、数据库 token 字段/索引和相关校验；
+- [ ] 页面和接口统一使用自动生成的 `sid`；
+- [ ] 每 session 建立 Unix socket `/dev/shm/fogsim/<sid>/api.sock`；
+- [ ] GatewayServer 改为 UDS 监听，按 session 管理连接和清理；
+- [ ] `sim_api` 支持 Unix socket，优先读取 `FOGSIM_API_SOCK`；
+- [ ] `c_api` / `py_api` 自动使用环境变量，不再需要 host/port/token；
+- [ ] 移除宿主机 31000 映射、`FOGSIM_API_PORT` 和 frp 配置；
+- [ ] 更新示例、文档和测试。
+
+### 阶段 2：编译系统
+
+- [ ] Dockerfile 增加 GCC/G++ 工具链、CMake、Ninja、nsjail 等；
+- [ ] 验证 nsjail 在当前容器权限下可用；
+- [ ] 预编译 SDK 库和头文件到镜像固定路径；
+- [ ] 增加 workspace 上传、安全解压、完全覆盖逻辑；
+- [ ] 实现构建配置/manifest 和构建命令识别；
+- [ ] 实现 nsjail 编译沙箱、超时、资源限制；
+- [ ] 捕获并展示 `compile.log`；
+- [ ] 确定 Python 预装包和固定环境。
+
+### 阶段 3：自动运行与错误处理
+
+- [ ] 进入 session 自动启动仿真；
+- [ ] 上传成功后自动编译并运行；
+- [ ] 运行沙箱只挂载 `api.sock`；
+- [ ] 编译错误、程序崩溃、超时后的清理状态机；
+- [ ] 停止仿真但保留只读终端；
+- [ ] 重新上传覆盖 workspace 并自动重新编译/重启；
+- [ ] 进程组、孤儿进程和退出 session 全量清理；
+- [ ] `controller.log` 捕获和展示。
+
+### 阶段 4：只读 Shell 与会话页面
+
+- [ ] Dockerfile 增加 ttyd；
+- [ ] session 级只读 ttyd 生命周期；
+- [ ] FastAPI HTTP/WebSocket 反向代理和鉴权；
+- [ ] 只读终端与 Algo View 并排布局；
+- [ ] 服务端向终端的提示/日志推送；
+- [ ] 刷新新开 shell，不做持久化。
+
+### 阶段 5：录像
+
+- [ ] Dockerfile 增加 FFmpeg；
+- [ ] 从共享内存帧录制 Camera View；
+- [ ] 录像开始/停止、下载、大小/时长限制；
+- [ ] 退出 session 时清理录像。
+
+### 阶段 6：公网安全、测试与部署
+
+- [ ] HTTPS 反向代理与登录限流；
+- [ ] 强密码配置和 cookie 安全选项；
+- [ ] 更新现有测试并增加 UDS/编译/清理/日志测试；
+- [ ] 在目标机器上验证 H350 硬件渲染和并发会话；
+- [ ] 更新各模块 README 和运行文档。
+
+## 13. 待确认与风险
+
+- nsjail 在 Docker 容器内的权限（namespaces、cgroups、seccomp）需要实际验证，失败时改用 bubblewrap 或独立 runner 容器；
+- AMD AI 7 H350 的 iGPU 在 Webots/VirtualGL 下的实际渲染稳定性和并发数需要实测；
+- 浏览器关闭页面与刷新无法可靠区分，退出清理需要显式退出按钮，必要时加空闲超时；
+- 只读终端的显示内容（提示符、编译日志、运行日志如何注入）需要在实现时确定接口；
+- C/C++ 用户代码只使用标准库的边界需要写入用户文档并在编译错误中提示；
+- 录像的默认分辨率、帧率、编码格式和并发策略需要在实现时结合 H350 性能确定；
+- 公网 HTTPS 终端/反向代理组件（Caddy 或 Nginx）和登录限流的具体实现需要落地。
+
