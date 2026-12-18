@@ -27,15 +27,14 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from user.api.py.fogsim_api import (  # noqa: E402
-    ERR_NO_FRAME, ERR_NOT_READY, FogSimClient, FogSimError,
-)
+from user.api import py_api  # noqa: E402
 
 LANE_WIDTH_M = 0.45
 # C1 car model: body 200 x 180 x 80 mm, wheels 64 mm dia x 27 mm wide,
@@ -808,29 +807,62 @@ def _debug_overlay(rgb: np.ndarray, obs: LaneObservation, path_map: PathMap,
     return vis
 
 
-def connect_with_retry(host: str, port: int, token: str,
-                       attempts: int = 60) -> FogSimClient:
-    client = FogSimClient()
+def _make_api(host: str, port: int, token: str):
+    cfg = py_api.CApiSimConfig(host=host, port=port, token=token, timeout_s=2.0)
+    return SimpleNamespace(
+        config=cfg,
+        motor_p=py_api.CApiMotorParam(config=cfg),
+        motor_r=py_api.CApiMotorRuntime(),
+        motor_h=py_api.CApiMotorHandle(),
+        servo_p=py_api.CApiServoParam(config=cfg),
+        servo_r=py_api.CApiServoRuntime(),
+        servo_h=py_api.CApiServoHandle(),
+        imu_p=py_api.CApiImuParam(config=cfg),
+        imu_r=py_api.CApiImuRuntime(),
+        imu_h=py_api.CApiImuHandle(),
+        fb_p=py_api.CApiFbParam(config=cfg, width=640, height=360, gray=0, quality=85),
+        fb_r=py_api.CApiFbRuntime(),
+        fb_h=py_api.CApiFbHandle(),
+        proc_p=py_api.CApiProcessedParam(config=cfg),
+        proc_r=py_api.CApiProcessedRuntime(),
+        proc_h=py_api.CApiProcessedHandle(),
+    )
+
+
+def _init_api(api) -> int:
+    steps = (
+        (py_api.c_api_motor_init, api.motor_p, api.motor_r, api.motor_h),
+        (py_api.c_api_servo_init, api.servo_p, api.servo_r, api.servo_h),
+        (py_api.c_api_imu_init, api.imu_p, api.imu_r, api.imu_h),
+        (py_api.c_api_fb_init, api.fb_p, api.fb_r, api.fb_h),
+        (py_api.c_api_processed_init, api.proc_p, api.proc_r, api.proc_h),
+    )
+    for fn, p, r, h in steps:
+        rc = fn(p, r, h)
+        if rc != py_api.ERR_OK:
+            return rc
+    return py_api.ERR_OK
+
+
+def connect_with_retry(host: str, port: int, token: str, attempts: int = 60):
+    last_rc = py_api.ERR_OK
     for _ in range(attempts):
-        try:
-            client.connect(host, port, token)
-            return client
-        except FogSimError as exc:
-            if exc.code != ERR_NOT_READY:
-                raise
-            time.sleep(0.5)
-    raise FogSimError(ERR_NOT_READY, "NOT_READY (connect retries exhausted)")
+        api = _make_api(host, port, token)
+        rc = _init_api(api)
+        if rc == py_api.ERR_OK:
+            return api
+        last_rc = rc
+        if rc != py_api.ERR_INVALID_STATE:
+            raise RuntimeError(f"c_api init failed: {rc}")
+        time.sleep(0.5)
+    raise RuntimeError(f"c_api init not ready after retries: {last_rc}")
 
 
 def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
              max_servo: float = 45.0, timeout: float = 60.0,
              debug: bool = False, proc: bool = True,
              lateral_accel: float = 12.0, proc_every: int = 1) -> int:
-    client = connect_with_retry(host, port, token)
-    try:
-        client.cam_init(640, 360, gray=False, quality=85)
-    except FogSimError:
-        pass
+    api = connect_with_retry(host, port, token)
     t0 = time.monotonic()
     last_seq: Optional[int] = None
     odom = Odometry()
@@ -858,30 +890,36 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
                 print(f"timeout after {timeout:.0f}s before finish detection",
                       file=sys.stderr)
                 return 1
-            try:
-                meta, jpeg = client.get_framebuffer()
-            except FogSimError as exc:
-                if exc.code == ERR_NO_FRAME:
-                    time.sleep(0.01)
-                    continue
-                raise
-            if last_seq is not None and meta.seq == last_seq:
+            rc = py_api.c_api_get_fb(api.fb_h)
+            if rc == py_api.ERR_QUEUE_EMPTY:
+                time.sleep(0.01)
+                continue
+            if rc != py_api.ERR_OK:
+                print(f"c_api_get_fb error: {rc}", file=sys.stderr)
+                return 1
+            seq = int(api.fb_r.seq)
+            if last_seq is not None and seq == last_seq:
                 time.sleep(0.002)
                 continue
-            last_seq = meta.seq
+            last_seq = seq
+            width = int(api.fb_r.width)
+            height = int(api.fb_r.height)
+            capture_ns = int(api.fb_r.capture_ns)
+            nbytes = int(api.fb_r.bytes)
+            buf = api.fb_r.buf
+            jpeg = bytes(buf[:nbytes]) if buf is not None else b""
             img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8),
                                cv2.IMREAD_COLOR)
             if img is None:
                 continue
-            if img.shape[1] != meta.width or img.shape[0] != meta.height:
-                img = cv2.resize(img, (meta.width, meta.height))
+            if img.shape[1] != width or img.shape[0] != height:
+                img = cv2.resize(img, (width, height))
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            obs = analyze_lane(rgb, meta.width, meta.height)
-            try:
-                imu = client.get_imu()
-            except FogSimError:
-                imu = None
-            ds, dpsi, dt_sim = odom.step(meta.capture_ns, imu,
+            obs = analyze_lane(rgb, width, height)
+            imu = None
+            if py_api.c_api_get_imu(api.imu_h) == py_api.ERR_OK:
+                imu = api.imu_r
+            ds, dpsi, dt_sim = odom.step(capture_ns, imu,
                                          last_left_cmd, last_right_cmd)
             if dt_sim > 0.0:
                 path_map.advance(ds, dpsi)
@@ -898,8 +936,11 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
                                                v_des * (1.0 - diff)))
             v_right = max(-MOTOR_MAX_SPEED, min(MOTOR_MAX_SPEED,
                                                 v_des * (1.0 + diff)))
-            client.set_servo(servo_cmd)
-            client.set_motorspeed(v_left, v_right)
+            api.servo_r.angle_deg = float(servo_cmd)
+            api.motor_r.left_mps = float(v_left)
+            api.motor_r.right_mps = float(v_right)
+            py_api.c_api_set_servo(api.servo_h)
+            py_api.c_api_set_motorspeed(api.motor_h)
             last_left_cmd, last_right_cmd = v_left, v_right
             odom.note_steering(servo_cmd)
             err = obs.error if obs.error is not None else last_err
@@ -928,7 +969,7 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
             if debug or now - last_log >= 1.0:
                 last_log = now
                 cx = "-" if obs.center_px is None else f"{obs.center_px:.0f}"
-                print(f"t={elapsed:5.1f}s seq={meta.seq} mode={mode} "
+                print(f"t={elapsed:5.1f}s seq={seq} mode={mode} "
                       f"cx={cx} err={err:+.3f} servo={servo_cmd:+5.1f} "
                       f"v={v_des:.2f} map={len(path_map.pts)} "
                       f"fin={obs.finish_score:.2f} armed={int(armed)}",
@@ -942,14 +983,22 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
                     ok, enc = cv2.imencode(".jpg", vis, [
                         int(cv2.IMWRITE_JPEG_QUALITY), 70])
                     if ok:
-                        client.send_processed(enc.tobytes(), width=vis.shape[1],
-                                              height=vis.shape[0], gray=False,
-                                              quality=70)
+                        jpg = enc.tobytes()
+                        api.proc_r.jpeg = jpg
+                        api.proc_r.len = len(jpg)
+                        api.proc_r.width = vis.shape[1]
+                        api.proc_r.height = vis.shape[0]
+                        api.proc_r.gray = 0
+                        api.proc_r.quality = 70
+                        api.proc_r.seq = seq
+                        api.proc_r.capture_ns = capture_ns
+                        if py_api.c_api_send_processed(api.proc_h) != py_api.ERR_OK:
+                            proc_ok = False
                 except Exception:
                     proc_ok = False
             frame_idx += 1
             if lap_done:
-                print(f"LAP COMPLETE in {lap_time:.1f}s (seq={meta.seq}, "
+                print(f"LAP COMPLETE in {lap_time:.1f}s (seq={seq}, "
                       f"map_pts={len(path_map.pts)})", flush=True)
                 return 0
             time.sleep(0.001)
@@ -958,11 +1007,13 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
         return 130
     finally:
         try:
-            client.set_motorspeed(0.0, 0.0)
-            client.set_servo(0.0)
+            api.motor_r.left_mps = 0.0
+            api.motor_r.right_mps = 0.0
+            py_api.c_api_set_motorspeed(api.motor_h)
+            api.servo_r.angle_deg = 0.0
+            py_api.c_api_set_servo(api.servo_h)
         except Exception:
             pass
-        client.close()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -991,8 +1042,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         proc=not args.no_proc,
                         proc_every=max(1, args.proc_every),
                         lateral_accel=args.lateral_accel)
-    except FogSimError as exc:
-        print(f"FogSim error: {exc}", file=sys.stderr)
+    except RuntimeError as exc:
+        print(f"c_api error: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
         print(f"connection error: {exc}", file=sys.stderr)

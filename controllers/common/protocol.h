@@ -1,5 +1,5 @@
 // FogSim TCP API constants shared by docs/tests (protocol framing is implemented
-// in portal/gateway.py and user/api/{c/fogsim_api.h,py/fogsim_api.py}).
+// in portal/gateway.py and user/api/{c_api,sim_api,py_api}).
 #pragma once
 
 #include <cstddef>

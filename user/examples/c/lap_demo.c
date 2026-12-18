@@ -24,29 +24,34 @@
  * obstacles even if they move relative to the map.
  *
  * A 320x180 grayscale debug overlay (route, lane centers, obstacle, steering)
- * is JPEG-encoded with the dependency-free user/api/c/fogsim_jpeg.h and pushed
+ * is JPEG-encoded with the dependency-free fogsim_jpeg.h and pushed
  * with PUT_PROC for Web Algo View (disable with --no-proc).
  *
  * --local selects the legacy camera-only local centerline follower (same
  * pipeline as lap_demo.py: JPEG -> row scan -> PathMap -> RANSAC -> Stanley).
  *
  * Build:
- *   gcc -O2 -std=c99 -Wall -Wextra user/examples/c/lap_demo.c -o lap_demo -lm
+ *   gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+ *       -Iuser/api/c_api -Iuser/api/sim_api \
+ *       user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
+ *       user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
  * To use a route header exported from the web page instead of the bundled
  * national2025 route:
- *   gcc -O2 -std=c99 -Wall -Wextra -I<dir> \
+ *   gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+ *       -Iuser/api/c_api -Iuser/api/sim_api -I<dir> \
  *       -DFOGSIM_ROUTE_HEADER='"<world>_route.h"' \
- *       user/examples/c/lap_demo.c -o lap_demo -lm
+ *       user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
+ *       user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
  * Run:
  *   ./lap_demo <host> <port> <token> [--speed 2.0] [--lateral-accel 12.0]
  *              [--max-servo 45] [--timeout 60] [--local] [--debug]
  *              [--no-proc] [--proc-every N]
  */
-#include "../../api/c/fogsim_api.h"
+#include "../../api/c_api/c_api.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
-#include "../../api/c/fogsim_jpeg.h"
+#include "fogsim_jpeg.h"
 
 #ifndef FOGSIM_ROUTE_HEADER
 #define FOGSIM_ROUTE_HEADER "national2025_route.h"
@@ -1599,7 +1604,7 @@ static double odom_channel(double current, double target, double dt) {
 }
 
 static void odom_step(Odometry* o, uint64_t capture_ns, int have_imu,
-                      const fogsim_imu* imu, double prev_left_cmd,
+                      const c_api_imu_runtime_t* imu, double prev_left_cmd,
                       double prev_right_cmd, double* ds, double* dpsi,
                       double* dt_out) {
   double dt = 0.0;
@@ -1807,28 +1812,54 @@ int main(int argc, char** argv) {
   if (proc_every < 1) proc_every = 1;
   signal(SIGINT, on_sig);
   signal(SIGTERM, on_sig);
-  fogsim_device c;
-  memset(&c, 0, sizeof(c));
-  c.fd = -1;
+  c_api_sim_config_t sim_cfg;
+  sim_cfg.host = host;
+  sim_cfg.port = (uint16_t)port;
+  sim_cfg.token = token;
+  sim_cfg.timeout_s = 2;
+  c_api_motor_param_t motor_p = {&sim_cfg};
+  c_api_motor_runtime_t motor_r;
+  memset(&motor_r, 0, sizeof(motor_r));
+  c_api_motor_handle_t motor_h;
+  memset(&motor_h, 0, sizeof(motor_h));
+  c_api_servo_param_t servo_p = {&sim_cfg};
+  c_api_servo_runtime_t servo_r;
+  memset(&servo_r, 0, sizeof(servo_r));
+  c_api_servo_handle_t servo_h;
+  memset(&servo_h, 0, sizeof(servo_h));
+  c_api_imu_param_t imu_p = {&sim_cfg};
+  c_api_imu_runtime_t imu_r;
+  memset(&imu_r, 0, sizeof(imu_r));
+  c_api_imu_handle_t imu_h;
+  memset(&imu_h, 0, sizeof(imu_h));
+  c_api_fb_param_t fb_p = {&sim_cfg, 640, 360, 1, 80};
+  c_api_fb_runtime_t fb_r;
+  memset(&fb_r, 0, sizeof(fb_r));
+  c_api_fb_handle_t fb_h;
+  memset(&fb_h, 0, sizeof(fb_h));
+  c_api_processed_param_t proc_p = {&sim_cfg};
+  c_api_processed_runtime_t proc_r;
+  memset(&proc_r, 0, sizeof(proc_r));
+  c_api_processed_handle_t proc_h;
+  memset(&proc_h, 0, sizeof(proc_h));
   int rc = 0;
   for (int tries = 0; tries < 60 && !g_stop; ++tries) {
-    rc = fogsim_dev_connect(&c, host, (uint16_t)port, token);
+    rc = c_api_motor_init(&motor_p, &motor_r, &motor_h);
+    if (rc == 0) rc = c_api_servo_init(&servo_p, &servo_r, &servo_h);
+    if (rc == 0) rc = c_api_imu_init(&imu_p, &imu_r, &imu_h);
+    if (rc == 0) rc = c_api_fb_init(&fb_p, &fb_r, &fb_h);
+    if (rc == 0) rc = c_api_processed_init(&proc_p, &proc_r, &proc_h);
     if (rc == 0) break;
-    if (rc != FOGSIM_ERR_NOT_READY) {
-      fprintf(stderr, "connect failed: %d\n", rc);
+    if (rc != ERR_INVALID_STATE) {
+      fprintf(stderr, "init failed: %d\n", rc);
       return 1;
     }
     sleep_ms(500);
   }
   if (rc != 0) {
-    fprintf(stderr, "connect failed after retries: %d\n", rc);
+    fprintf(stderr, "init failed after retries: %d\n", rc);
     return 1;
   }
-  fogsim_cam_config cfg;
-  /* Grayscale input keeps the camera stream small; PUT_PROC returns a
-   * grayscale 320x180 debug overlay encoded by user/api/c/fogsim_jpeg.h. */
-  rc = fogsim_cam_init(&c, 640, 360, 1, 80, &cfg);
-  if (rc != 0) fprintf(stderr, "cam_init fallback: %d\n", rc);
   const size_t cap = 2u * 1024u * 1024u;
   uint8_t* jpeg = (uint8_t*)malloc(cap);
   PathMap* map = (PathMap*)calloc(1, sizeof(PathMap));
@@ -1836,9 +1867,10 @@ int main(int argc, char** argv) {
   uint8_t* proc_jpg = (uint8_t*)malloc(262144);
   if (!jpeg || !map || !proc_gray || !proc_jpg) {
     free(jpeg); free(map); free(proc_gray); free(proc_jpg);
-    fogsim_close(&c);
     return 1;
   }
+  fb_r.buf = jpeg;
+  fb_r.cap = (uint32_t)cap;
   LapController ctrl;
   ctrl_init(&ctrl, speed, max_servo, a_lat, 1.8, 2.0);
   Odometry odom;
@@ -1864,25 +1896,26 @@ int main(int argc, char** argv) {
       result = 1;
       break;
     }
-    fogsim_frame_meta meta;
-    memset(&meta, 0, sizeof(meta));
-    rc = fogsim_get_framebuffer(&c, jpeg, cap, &meta);
-    if (rc == FOGSIM_ERR_NO_FRAME) { sleep_ms(10); continue; }
-    if (rc != 0) { fprintf(stderr, "get_framebuffer failed: %d\n", rc); result = 1; break; }
-    if (have_seq && meta.seq == last_seq) { sleep_ms(2); continue; }
-    last_seq = meta.seq;
+    rc = c_api_get_fb(&fb_h);
+    if (rc == ERR_QUEUE_EMPTY) { sleep_ms(10); continue; }
+    if (rc != 0) { fprintf(stderr, "get_fb failed: %d\n", rc); result = 1; break; }
+    uint32_t meta_seq = fb_r.seq;
+    uint32_t meta_bytes = fb_r.bytes;
+    uint64_t meta_capture_ns = fb_r.capture_ns;
+    if (have_seq && meta_seq == last_seq) { sleep_ms(2); continue; }
+    last_seq = meta_seq;
     have_seq = 1;
     int iw = 0, ih = 0, comp = 0;
-    unsigned char* gray = stbi_load_from_memory(jpeg, (int)meta.bytes,
+    unsigned char* gray = stbi_load_from_memory(jpeg, (int)meta_bytes,
                                                 &iw, &ih, &comp, 1);
-    if (!gray) { fprintf(stderr, "jpeg decode failed (%u bytes)\n", meta.bytes); continue; }
+    if (!gray) { fprintf(stderr, "jpeg decode failed (%u bytes)\n", meta_bytes); continue; }
     LaneObservation obs;
     analyze_lane(gray, 1, iw, ih, &obs);
-    fogsim_imu imu;
+    c_api_imu_runtime_t imu;
     memset(&imu, 0, sizeof(imu));
-    int have_imu = fogsim_get_imu(&c, &imu) == 0;
+    int have_imu = c_api_get_imu(&imu_h) == 0;
     double ds = 0.0, dpsi = 0.0, dt_sim = 0.0;
-    odom_step(&odom, meta.capture_ns, have_imu, &imu, last_left_cmd,
+    odom_step(&odom, meta_capture_ns, have_imu, &imu, last_left_cmd,
               last_right_cmd, &ds, &dpsi, &dt_sim);
     RouteProj proj;
     memset(&proj, 0, sizeof(proj));
@@ -1910,8 +1943,11 @@ int main(int argc, char** argv) {
     double diff = 0.5 * TRACK_WIDTH_M * tan(wheel_rad) / WHEELBASE_M;
     double v_left = clampd(v_des * (1.0 - diff), -MOTOR_MAX_SPEED, MOTOR_MAX_SPEED);
     double v_right = clampd(v_des * (1.0 + diff), -MOTOR_MAX_SPEED, MOTOR_MAX_SPEED);
-    fogsim_set_servo(&c, (float)servo_cmd);
-    fogsim_set_motorspeed(&c, (float)v_left, (float)v_right);
+    servo_r.angle_deg = (float)servo_cmd;
+    motor_r.left_mps = (float)v_left;
+    motor_r.right_mps = (float)v_right;
+    c_api_set_servo(&servo_h);
+    c_api_set_motorspeed(&motor_h);
     last_left_cmd = v_left; last_right_cmd = v_right;
     odom.last_steer_rad = wheel_rad;
     double err = (obs.cx != 0.0) ? obs.err : last_err;
@@ -1921,10 +1957,17 @@ int main(int argc, char** argv) {
                          servo_cmd, v_des, proc_gray);
       int pn = fogsim_jpeg_encode_gray(proc_gray, PROC_W, PROC_H, 70,
                                        proc_jpg, 262144);
-      if (pn > 0)
-        fogsim_send_processed_ex(&c, PROC_W, PROC_H, 1, proc_jpg,
-                                 (uint32_t)pn, 70, meta.seq,
-                                 meta.capture_ns);
+      if (pn > 0) {
+        proc_r.jpeg = proc_jpg;
+        proc_r.len = (uint32_t)pn;
+        proc_r.width = PROC_W;
+        proc_r.height = PROC_H;
+        proc_r.gray = 1;
+        proc_r.quality = 70;
+        proc_r.seq = meta_seq;
+        proc_r.capture_ns = meta_capture_ns;
+        c_api_send_processed(&proc_h);
+      }
     }
     frame_idx++;
     stbi_image_free(gray);
@@ -1949,7 +1992,7 @@ int main(int argc, char** argv) {
       }
       if (finish_pending && dist_tot - pending_dist >= 0.45) {
         printf("LAP COMPLETE in %.1fs (seq=%u, map_pts=%d)\n",
-               elapsed, meta.seq, map->n);
+               elapsed, meta_seq, map->n);
         fflush(stdout);
         result = 0;
         break;
@@ -1962,7 +2005,7 @@ int main(int argc, char** argv) {
                "v=%.2f map=%d idx=%d fin=%.2f armed=%d | e=%+.3f ec=%+.3f "
                "he=%+.3f cam=%d ad=%d ob=%d av=%+.3f ox=%.2f oy=%+.2f "
                "ow=%.2f dt=%.3f\n",
-               elapsed, meta.seq, mode, obs.cx, err, servo_cmd, v_des,
+               elapsed, meta_seq, mode, obs.cx, err, servo_cmd, v_des,
                map->n, route.idx, obs.finish_score, armed,
                dbg.e_route, dbg.e_cam, dbg.he_route, dbg.cam_ok,
                dbg.adaptive, dbg.obstacle_found, dbg.avoid_offset,
@@ -1972,7 +2015,7 @@ int main(int argc, char** argv) {
                "v=%.2f map=%d idx=%d fin=%.2f armed=%d | e=%+.3f ec=%+.3f "
                "he=%+.3f cam=%d ad=%d ob=%d av=%+.3f ox=%.2f oy=%+.2f "
                "ow=%.2f dt=%.3f\n",
-               elapsed, meta.seq, mode, err, servo_cmd, v_des,
+               elapsed, meta_seq, mode, err, servo_cmd, v_des,
                map->n, route.idx, obs.finish_score, armed,
                dbg.e_route, dbg.e_cam, dbg.he_route, dbg.cam_ok,
                dbg.adaptive, dbg.obstacle_found, dbg.avoid_offset,
@@ -1982,13 +2025,15 @@ int main(int argc, char** argv) {
     sleep_ms(1);
   }
   if (result == 0 && g_stop) result = 130;
-  fogsim_set_motorspeed(&c, 0.0f, 0.0f);
-  fogsim_set_servo(&c, 0.0f);
+  motor_r.left_mps = 0.0f;
+  motor_r.right_mps = 0.0f;
+  servo_r.angle_deg = 0.0f;
+  c_api_set_motorspeed(&motor_h);
+  c_api_set_servo(&servo_h);
   free(jpeg);
   free(map);
   free(proc_gray);
   free(proc_jpg);
-  fogsim_close(&c);
   return result;
 }
 

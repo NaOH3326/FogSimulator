@@ -10,16 +10,11 @@ user/
 │  │  ├─ sim/              # 模拟器句柄定义与实现
 │  │  └─ car/              # 实车句柄类型占位与空实现
 │  ├─ sim_api/             # 模拟器后端公共 C 实现，编译为 libsim_api.so
-│  ├─ py_api/              # Python 版 c_api 翻译层，通过 ctypes 调用 sim_api
-│  ├─ c/                   # 旧版模拟器 C SDK（兼容封装）
-│  │  ├─ fogsim_api.h
-│  │  ├─ fogsim_api.c
-│  │  └─ fogsim_jpeg.h
-│  └─ py/
-│     └─ fogsim_api.py     # 旧版模拟器 Python SDK（封装 sim_api）
+│  └─ py_api/              # Python 版 c_api 翻译层，通过 ctypes 调用 sim_api
 ├─ examples/
 │  ├─ c/
 │  │  ├─ lap_demo.c        # C99 完整跑圈示例
+│  │  ├─ fogsim_jpeg.h     # 示例用灰度 JPEG 编码器
 │  │  ├─ national2025_route.h
 │  │  └─ stb_image.h       # C 示例用来解码 JPEG
 │  └─ py/
@@ -120,66 +115,67 @@ JPEG bytes[bytes]
 
 网页的 Algo View 从 `/s/<token>/user.mjpg` 读取推回的图像，`/s/<token>/user/state` 返回 `has_signal`、`connected`、`age_ms`、`timeout_ms`、`seq`、`width`、`height`、`mode` 和 `fps`。从未推过、超过 `FOGSIM_ALGO_TIMEOUT_MS` 没有新帧或者连接断开时，页面显示 NO SIGNAL；重新推流后会恢复。
 
-## 旧版模拟器 C SDK（兼容接口）
+## C 使用示例
 
 ```c
-#include "fogsim_api.h"
+#include "c_api.h"
 
-fogsim_device dev;
-memset(&dev, 0, sizeof(dev));
-dev.fd = -1;
+int main(void) {
+  c_api_sim_config_t cfg = {"127.0.0.1", 31000, "mytoken", 2};
+  c_api_motor_param_t motor_p = {&cfg};
+  c_api_motor_runtime_t motor_r;
+  c_api_motor_handle_t motor_h;
+  c_api_fb_param_t fb_p;
+  c_api_fb_runtime_t fb_r;
+  c_api_fb_handle_t fb_h;
+  uint8_t jpeg[2 * 1024 * 1024];
 
-if (fogsim_dev_connect(&dev, "192.168.1.10", 31000, "mytoken") != 0) {
-  /* 可以稍后重试，启动中会返回 NOT_READY */
+  memset(&fb_p, 0, sizeof(fb_p));
+  memset(&fb_r, 0, sizeof(fb_r));
+  fb_p.config = &cfg;
+  fb_p.width = 320;
+  fb_p.height = 180;
+  fb_p.quality = 80;
+  fb_r.buf = jpeg;
+  fb_r.cap = sizeof(jpeg);
+
+  if (c_api_motor_init(&motor_p, &motor_r, &motor_h) != ERR_OK) return 1;
+  if (c_api_fb_init(&fb_p, &fb_r, &fb_h) != ERR_OK) return 1;
+
+  motor_r.left_mps = 0.5f;
+  motor_r.right_mps = 0.5f;
+  c_api_set_motorspeed(&motor_h);
+  if (c_api_get_fb(&fb_h) == ERR_OK) {
+    /* fb_r.buf 中为 fb_r.bytes 字节的 JPEG */
+  }
+  return 0;
 }
-
-fogsim_cam_config cfg;
-fogsim_cam_init(&dev, 320, 180, 0 /* gray */, 80, &cfg);
-
-uint8_t jpeg[2 * 1024 * 1024];
-fogsim_frame_meta meta;
-if (fogsim_get_framebuffer(&dev, jpeg, sizeof(jpeg), &meta) == 0) {
-  /* 用解码器处理 meta.bytes 长度的 JPEG */
-}
-
-fogsim_set_servo(&dev, 0.0f);
-fogsim_set_motorspeed(&dev, 0.5f, 0.5f);
-
-/* 可选：把处理后的 JPEG 推回 Algo View */
-fogsim_send_processed(&dev, w, h, gray, jpeg, len);
-
-fogsim_imu imu;
-fogsim_get_imu(&dev, &imu);
-fogsim_close(&dev);
 ```
 
-`fogsim_fb_meta`、`fogsim_client`、`fogsim_connect` 和 `fogsim_get_framebuffer` 是兼容别名，新代码用 `fogsim_device`、`fogsim_dev_connect` 这些名字即可。
+每个 API 的 `param`、`runtime`、`handle` 定义在 `c_api/sim/c_api_handles.h` 中；实车替换 `c_api/car/` 下的类型和实现即可。
 
-在仓库里编译示例时，`lap_demo.c` 已经按相对路径包含 `user/api/c/fogsim_api.h`，编译时同时加入 `user/api/c/fogsim_api.c` 和 `user/api/sim_api/sim_api.c`，需要推回调试图时再带上 `fogsim_jpeg.h`。新工程优先使用上面的 `c_api` 接口；旧版接口保留为兼容层，底层同样通过 `sim_api` 工作。
-
-## 旧版模拟器 Python SDK（兼容接口）
+## Python 使用示例
 
 ```python
-import cv2, numpy as np
-from user.api.py.fogsim_api import FogSimDevice
+from user.api import py_api
 
-dev = FogSimDevice()
-dev.connect("127.0.0.1", 31000, "mytoken")
-print(dev.cam_init(320, 180, gray=False, quality=80))
+cfg = py_api.CApiSimConfig(host="127.0.0.1", port=31000, token="mytoken")
+motor_p = py_api.CApiMotorParam(config=cfg)
+motor_r = py_api.CApiMotorRuntime()
+motor_h = py_api.CApiMotorHandle()
+fb_p = py_api.CApiFbParam(config=cfg, width=320, height=180, gray=0, quality=80)
+fb_r = py_api.CApiFbRuntime()
+fb_h = py_api.CApiFbHandle()
 
-meta, jpeg = dev.get_framebuffer()
-img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+assert py_api.c_api_motor_init(motor_p, motor_r, motor_h) == py_api.ERR_OK
+assert py_api.c_api_fb_init(fb_p, fb_r, fb_h) == py_api.ERR_OK
 
-# 可选：推回处理后的图像
-vis = cv2.cvtColor(cv2.threshold(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 90, 255,
-                                 cv2.THRESH_BINARY)[1], cv2.COLOR_GRAY2BGR)
-ok, enc = cv2.imencode(".jpg", vis)
-dev.send_processed(enc.tobytes(), width=meta.width, height=meta.height, gray=False)
-
-dev.set_servo(0.0)
-dev.set_motorspeed(0.5, 0.5)
-print(dev.get_imu())
-dev.close()
+motor_r.left_mps = 0.5
+motor_r.right_mps = 0.5
+py_api.c_api_set_motorspeed(motor_h)
+rc = py_api.c_api_get_fb(fb_h)
+if rc == py_api.ERR_OK:
+    jpeg = bytes(fb_r.buf[:fb_r.bytes])
 ```
 
 ## 示例程序
@@ -187,7 +183,7 @@ dev.close()
 `user/examples/` 下按语言分成 `c/` 和 `py/` 两个目录，两边都以 `national2025` 赛道为目标：
 
 - `examples/py/lap_demo.py`：Python 版跑圈示例，需要 `opencv-python` 和 `numpy`。
-- `examples/c/lap_demo.c`：C99 版跑圈示例，不依赖 OpenCV，JPEG 解码用同目录的 `stb_image.h`，调试叠图编码用 `api/c/fogsim_jpeg.h`；默认包含 `national2025_route.h`，也可以通过编译宏换成网页导出的路线头文件。
+- `examples/c/lap_demo.c`：C99 版跑圈示例，不依赖 OpenCV，JPEG 解码用同目录的 `stb_image.h`，调试叠图编码用同目录的 `fogsim_jpeg.h`；默认包含 `national2025_route.h`，也可以通过编译宏换成网页导出的路线头文件。
 - `examples/c/national2025_route.h`：C 版内嵌的完整闭合路线数据。
 
 Python 版可以直接在宿主机运行：
@@ -201,8 +197,10 @@ python3 user/examples/py/lap_demo.py <host> 31000 <token>
 C 版请求 640×360 灰度画面，推回 320×180 灰度叠图：
 
 ```bash
-gcc -O2 -std=c99 -Wall -Wextra user/examples/c/lap_demo.c \
-    user/api/c/fogsim_api.c user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
+gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+    -Iuser/api/c_api -Iuser/api/sim_api \
+    user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
+    user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
 ./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
 ./lap_demo <host> 31000 <token> --local --speed 1.5 --timeout 30
 ```
@@ -234,10 +232,11 @@ FOGSIM_ROUTE_CLOSED;
 `user/examples/c/lap_demo.c` 里的 `route_init`、路线投影和曲线跟踪代码就是使用这组符号的示范：默认编译使用内置的 `national2025_route.h`，想换成网页生成的路线时，把下载的头文件放到某个目录，再用编译宏指定：
 
 ```bash
-gcc -O2 -std=c99 -Wall -Wextra -I/path/to/route_header \
+gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+    -Iuser/api/c_api -Iuser/api/sim_api -I/path/to/route_header \
     -DFOGSIM_ROUTE_HEADER='"myworld_route.h"' \
-    user/examples/c/lap_demo.c user/api/c/fogsim_api.c user/api/sim_api/sim_api.c \
-    -pthread -o lap_demo -lm
+    user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
+    user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
 ./lap_demo <host> 31000 <token>
 ```
 

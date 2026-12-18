@@ -1,1 +1,0 @@
-"""FogSim Python SDK."""

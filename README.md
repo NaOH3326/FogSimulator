@@ -53,9 +53,12 @@ FOGSIM_RENDERER=software docker compose up -d
 
 ```bash
 # 独立跑圈示例（先在网页里创建 national2025 + demo_car 会话）
+make -C user/api/sim_api all
 python3 user/examples/py/lap_demo.py <host> 31000 <token>
-gcc -O2 -std=c99 -Wall -Wextra user/examples/c/lap_demo.c \
-    user/api/c/fogsim_api.c user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
+gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+    -Iuser/api/c_api -Iuser/api/sim_api \
+    user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
+    user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
 ./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
 
 # 重新构建镜像

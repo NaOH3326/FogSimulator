@@ -14,7 +14,8 @@ import time
 
 import pytest
 
-from user.api.py.fogsim_api import FogSimClient
+from user.api import py_api
+from user.api.py_api import sim_backend
 from portal.sessions import SessionManager
 from tests.util import start_gateway_thread
 
@@ -33,6 +34,13 @@ pytestmark = [
 ]
 
 
+def _close_runtime(rt):
+    ctx = getattr(rt, "sim_ctx", 0)
+    if ctx:
+        sim_backend.sim_close(ctx)
+        rt.sim_ctx = 0
+
+
 def test_full_session_flow(tmp_path, monkeypatch):
     monkeypatch.setenv("FOGSIM_SHM_DIR", str(tmp_path / "shm"))
     manager = SessionManager(data_dir=str(tmp_path / "data"))
@@ -42,6 +50,7 @@ def test_full_session_flow(tmp_path, monkeypatch):
     port, stop_gateway = start_gateway_thread(manager)
     manager.api_port = port
     row = None
+    runtimes = []
     try:
         row, existing = manager.create_session(
             "itest", "national2025", "demo_car", "foggy_demo")
@@ -56,30 +65,48 @@ def test_full_session_flow(tmp_path, monkeypatch):
             time.sleep(0.5)
         assert row["status"] == "running", row.get("message")
 
-        c = FogSimClient()
-        c.connect("127.0.0.1", port, "itest")
-        assert c.cam_init(320, 180, gray=False, quality=80) == (320, 180, 0, 80)
-        deadline = time.time() + 15.0
-        meta = None
+        cfg = py_api.CApiSimConfig(host="127.0.0.1", port=port, token="itest")
+        motor_p, motor_r, motor_h = py_api.CApiMotorParam(config=cfg), py_api.CApiMotorRuntime(), py_api.CApiMotorHandle()
+        servo_p, servo_r, servo_h = py_api.CApiServoParam(config=cfg), py_api.CApiServoRuntime(), py_api.CApiServoHandle()
+        imu_p, imu_r, imu_h = py_api.CApiImuParam(config=cfg), py_api.CApiImuRuntime(), py_api.CApiImuHandle()
+        fb_p = py_api.CApiFbParam(config=cfg, width=320, height=180, gray=0, quality=80)
+        fb_r, fb_h = py_api.CApiFbRuntime(), py_api.CApiFbHandle()
+        proc_p, proc_r, proc_h = py_api.CApiProcessedParam(config=cfg), py_api.CApiProcessedRuntime(), py_api.CApiProcessedHandle()
+        runtimes = [motor_r, servo_r, imu_r, fb_r, proc_r]
+        assert py_api.c_api_motor_init(motor_p, motor_r, motor_h) == py_api.ERR_OK
+        assert py_api.c_api_servo_init(servo_p, servo_r, servo_h) == py_api.ERR_OK
+        assert py_api.c_api_imu_init(imu_p, imu_r, imu_h) == py_api.ERR_OK
+        assert py_api.c_api_fb_init(fb_p, fb_r, fb_h) == py_api.ERR_OK
+        assert py_api.c_api_processed_init(proc_p, proc_r, proc_h) == py_api.ERR_OK
+
         jpeg = b""
+        deadline = time.time() + 15.0
         while time.time() < deadline:
-            try:
-                meta, jpeg = c.get_framebuffer()
-            except Exception:
+            rc = py_api.c_api_get_fb(fb_h)
+            if rc == py_api.ERR_QUEUE_EMPTY:
                 time.sleep(0.1)
                 continue
-            if (meta.width == 320 and meta.height == 180 and meta.format == 1
-                    and meta.bytes > 0 and meta.mode == 0 and meta.quality <= 80):
+            assert rc == py_api.ERR_OK, rc
+            jpeg = bytes(fb_r.buf[:fb_r.bytes])
+            if (fb_r.width == 320 and fb_r.height == 180 and fb_r.mode == 0
+                    and fb_r.quality <= 80 and fb_r.bytes > 0):
                 break
             time.sleep(0.1)
-        assert meta is not None and (meta.width, meta.height) == (320, 180)
-        assert meta.format == 1 and meta.mode == 0 and meta.quality <= 80
-        assert len(jpeg) == meta.bytes and jpeg[:2] == b"\xff\xd8"
+        assert (fb_r.width, fb_r.height) == (320, 180)
+        assert fb_r.mode == 0 and fb_r.quality <= 80
+        assert len(jpeg) == fb_r.bytes and jpeg[:2] == b"\xff\xd8"
         assert jpeg[-2:] == b"\xff\xd9"
-        imu = c.get_imu()
-        assert imu.az == pytest.approx(9.81, abs=2.0)
-        # Optional lower-controller debug return channel.
-        c.send_processed(jpeg)
+        assert py_api.c_api_get_imu(imu_h) == py_api.ERR_OK
+        assert imu_r.az == pytest.approx(9.81, abs=2.0)
+        proc_r.jpeg = jpeg
+        proc_r.len = len(jpeg)
+        proc_r.width = fb_r.width
+        proc_r.height = fb_r.height
+        proc_r.gray = 0
+        proc_r.quality = 80
+        proc_r.seq = fb_r.seq
+        proc_r.capture_ns = fb_r.capture_ns
+        assert py_api.c_api_send_processed(proc_h) == py_api.ERR_OK
         deadline = time.time() + 3.0
         got_user = False
         buf = manager.pool.get(row["id"], manager.state_path(row["id"]))
@@ -93,11 +120,15 @@ def test_full_session_flow(tmp_path, monkeypatch):
                 pass
             time.sleep(0.05)
         assert got_user
-        c.set_motorspeed(0.5, 0.5)
-        c.set_servo(10.0)
+        motor_r.left_mps = 0.5
+        motor_r.right_mps = 0.5
+        servo_r.angle_deg = 10.0
+        assert py_api.c_api_set_motorspeed(motor_h) == py_api.ERR_OK
+        assert py_api.c_api_set_servo(servo_h) == py_api.ERR_OK
         time.sleep(0.8)
-        meta2, _ = c.get_framebuffer()
-        assert meta2.seq >= meta.seq
+        seq_before = fb_r.seq
+        assert py_api.c_api_get_fb(fb_h) == py_api.ERR_OK
+        assert fb_r.seq >= seq_before
         manager.reset_token("itest")
         time.sleep(0.5)
         assert buf.user.read().meta.valid == 0
@@ -107,10 +138,10 @@ def test_full_session_flow(tmp_path, monkeypatch):
         assert manager.get_by_sid(row["id"])["status"] in ("paused", "running")
         manager.pause_token("itest", False)
         time.sleep(0.3)
-        c.close()
     finally:
+        for rt in runtimes:
+            _close_runtime(rt)
         if row is not None:
             asyncio.run(manager.stop_sid(row["id"], wait_worker=8.0, term_wait=3.0))
         stop_gateway()
         manager.pool.close_all()
-
