@@ -1,0 +1,20 @@
+# sim_api
+
+模拟器后端公共层，C 实现编译为 `build/libsim_api.so`，可供 C 和 Python 共用。
+
+```bash
+make -C user/api/sim_api all
+```
+
+C 程序可链接 `libsim_api.so` 或直接编译 `sim_api.c`；Python 侧由 `user/api/py_api/sim_backend.py` 通过 `ctypes` 加载动态库，也可用环境变量 `SIM_API_LIB` 指定路径。
+
+导出的 C ABI：
+
+```c
+sim_api_open / sim_api_close
+sim_api_set_motorspeed / sim_api_set_servo
+sim_api_cam_init / sim_api_get_fb / sim_api_get_imu
+sim_api_send_processed
+```
+
+多个句柄使用相同 host/port/token 时，内部复用同一条模拟器连接。

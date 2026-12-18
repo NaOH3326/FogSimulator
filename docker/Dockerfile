@@ -41,7 +41,8 @@ COPY requirements.txt /app/requirements.txt
 RUN pip3 install --break-system-packages -r /app/requirements.txt
 
 COPY . /app
-RUN bash /app/docker/build_controllers.sh \
+RUN make -C /app/user/api/sim_api all \
+    && bash /app/docker/build_controllers.sh \
     && cp /app/docker/entrypoint.sh /usr/local/bin/fogsim-entrypoint.sh \
     && chmod +x /usr/local/bin/fogsim-entrypoint.sh
 

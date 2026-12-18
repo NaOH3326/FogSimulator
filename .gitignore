@@ -11,3 +11,6 @@ __pycache__/
 *.log
 .DS_Store
 /lap_demo
+
+# native build artifacts
+user/api/sim_api/build/

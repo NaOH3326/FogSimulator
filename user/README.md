@@ -5,11 +5,18 @@
 ```text
 user/
 ├─ api/
-│  ├─ c/
-│  │  ├─ fogsim_api.h      # C99 单头文件，POSIX socket，零依赖
-│  │  └─ fogsim_jpeg.h     # C 示例用的极简灰度 JPEG 编码器
+│  ├─ c_api/               # 用户接口：5 init + 5 操作 API，后端句柄按 sim/car 分开
+│  │  ├─ c_api.h
+│  │  ├─ sim/              # 模拟器句柄定义与实现
+│  │  └─ car/              # 实车句柄类型占位与空实现
+│  ├─ sim_api/             # 模拟器后端公共 C 实现，编译为 libsim_api.so
+│  ├─ py_api/              # Python 版 c_api 翻译层，通过 ctypes 调用 sim_api
+│  ├─ c/                   # 旧版模拟器 C SDK（兼容封装）
+│  │  ├─ fogsim_api.h
+│  │  ├─ fogsim_api.c
+│  │  └─ fogsim_jpeg.h
 │  └─ py/
-│     └─ fogsim_api.py     # Python 标准库实现
+│     └─ fogsim_api.py     # 旧版模拟器 Python SDK（封装 sim_api）
 ├─ examples/
 │  ├─ c/
 │  │  ├─ lap_demo.c        # C99 完整跑圈示例
@@ -21,6 +28,42 @@ user/
 ```
 
 接入时可以直接拷贝 `api/` 下对应语言的文件，示例程序在 `examples/` 下，C 和 Python 都以 `national2025` 赛道为目标。
+
+
+## 标准接口 c_api 与 Python py_api
+
+用户程序优先使用 `user/api/c_api/c_api.h` 暴露的 5 组接口，每组包含 init 和操作函数：
+
+- `c_api_motor_init` / `c_api_set_motorspeed`
+- `c_api_servo_init` / `c_api_set_servo`
+- `c_api_imu_init` / `c_api_get_imu`
+- `c_api_fb_init` / `c_api_get_fb`
+- `c_api_processed_init` / `c_api_send_processed`
+
+所有函数返回 `err_code_t`（0 为成功）。各 API 的 `param`、`runtime`、`handle` 类型在 `c_api/sim/c_api_handles.h` 或 `c_api/car/c_api_handles.h` 中定义；通过 `-DC_API_BACKEND_SIM` 或 `-DC_API_BACKEND_CAR` 选择后端。
+
+模拟器后端由 `user/api/sim_api` 提供，构建动态库：
+
+```bash
+make -C user/api/sim_api all
+```
+
+C 编译示例（模拟器后端）：
+
+```bash
+gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
+    -Iuser/api/c_api -Iuser/api/sim_api \
+    app.c user/api/c_api/sim/c_api_sim.c user/api/sim_api/sim_api.c \
+    -pthread -lm -o app
+```
+
+Python 侧使用同名函数和 dataclass 句柄：
+
+```python
+from user.api import py_api
+```
+
+详细的接口说明见 `user/api/c_api/README.md`、`user/api/sim_api/README.md` 和 `user/api/py_api/README.md`。
 
 ## 画面约定
 
@@ -77,7 +120,7 @@ JPEG bytes[bytes]
 
 网页的 Algo View 从 `/s/<token>/user.mjpg` 读取推回的图像，`/s/<token>/user/state` 返回 `has_signal`、`connected`、`age_ms`、`timeout_ms`、`seq`、`width`、`height`、`mode` 和 `fps`。从未推过、超过 `FOGSIM_ALGO_TIMEOUT_MS` 没有新帧或者连接断开时，页面显示 NO SIGNAL；重新推流后会恢复。
 
-## C99 用法
+## 旧版模拟器 C SDK（兼容接口）
 
 ```c
 #include "fogsim_api.h"
@@ -112,9 +155,9 @@ fogsim_close(&dev);
 
 `fogsim_fb_meta`、`fogsim_client`、`fogsim_connect` 和 `fogsim_get_framebuffer` 是兼容别名，新代码用 `fogsim_device`、`fogsim_dev_connect` 这些名字即可。
 
-在仓库里编译示例时，头文件位于 `user/api/c/`，`lap_demo.c` 已经按相对路径引用，可以直接参考下面的示例程序一节。把 SDK 拷到自己工程时，只需要保留 `fogsim_api.h`，需要推回调试图时再带上 `fogsim_jpeg.h`。
+在仓库里编译示例时，`lap_demo.c` 已经按相对路径包含 `user/api/c/fogsim_api.h`，编译时同时加入 `user/api/c/fogsim_api.c` 和 `user/api/sim_api/sim_api.c`，需要推回调试图时再带上 `fogsim_jpeg.h`。新工程优先使用上面的 `c_api` 接口；旧版接口保留为兼容层，底层同样通过 `sim_api` 工作。
 
-## Python 用法
+## 旧版模拟器 Python SDK（兼容接口）
 
 ```python
 import cv2, numpy as np
@@ -158,7 +201,8 @@ python3 user/examples/py/lap_demo.py <host> 31000 <token>
 C 版请求 640×360 灰度画面，推回 320×180 灰度叠图：
 
 ```bash
-gcc -O2 -std=c99 -Wall -Wextra user/examples/c/lap_demo.c -o lap_demo -lm
+gcc -O2 -std=c99 -Wall -Wextra user/examples/c/lap_demo.c \
+    user/api/c/fogsim_api.c user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
 ./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
 ./lap_demo <host> 31000 <token> --local --speed 1.5 --timeout 30
 ```
@@ -192,7 +236,8 @@ FOGSIM_ROUTE_CLOSED;
 ```bash
 gcc -O2 -std=c99 -Wall -Wextra -I/path/to/route_header \
     -DFOGSIM_ROUTE_HEADER='"myworld_route.h"' \
-    user/examples/c/lap_demo.c -o lap_demo -lm
+    user/examples/c/lap_demo.c user/api/c/fogsim_api.c user/api/sim_api/sim_api.c \
+    -pthread -o lap_demo -lm
 ./lap_demo <host> 31000 <token>
 ```
 

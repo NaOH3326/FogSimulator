@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -77,3 +78,9 @@ def manager(data_dir, shm_root, monkeypatch):
     m.init_db()
     yield m
     m.pool.close_all()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def sim_api_build():
+    subprocess.run(["make", "-C", str(ROOT / "user" / "api" / "sim_api"), "all"],
+                   check=True, capture_output=True, text=True)

@@ -122,6 +122,9 @@ def test_route_header_render_and_compile(tmp_path):
         "-I", str(tmp_path),
         '-DFOGSIM_ROUTE_HEADER="ring_route.h"',
         str(ROOT / "user" / "examples" / "c" / "lap_demo.c"),
+        str(ROOT / "user" / "api" / "c" / "fogsim_api.c"),
+        str(ROOT / "user" / "api" / "sim_api" / "sim_api.c"),
+        "-pthread",
         "-o", str(out), "-lm",
     ], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

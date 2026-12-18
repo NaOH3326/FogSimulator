@@ -1,0 +1,24 @@
+#ifndef C_API_CAR_HANDLES_H
+#define C_API_CAR_HANDLES_H
+
+typedef struct c_api_motor_param c_api_motor_param_t;
+typedef struct c_api_motor_runtime c_api_motor_runtime_t;
+typedef struct c_api_motor_handle c_api_motor_handle_t;
+
+typedef struct c_api_servo_param c_api_servo_param_t;
+typedef struct c_api_servo_runtime c_api_servo_runtime_t;
+typedef struct c_api_servo_handle c_api_servo_handle_t;
+
+typedef struct c_api_imu_param c_api_imu_param_t;
+typedef struct c_api_imu_runtime c_api_imu_runtime_t;
+typedef struct c_api_imu_handle c_api_imu_handle_t;
+
+typedef struct c_api_fb_param c_api_fb_param_t;
+typedef struct c_api_fb_runtime c_api_fb_runtime_t;
+typedef struct c_api_fb_handle c_api_fb_handle_t;
+
+typedef struct c_api_processed_param c_api_processed_param_t;
+typedef struct c_api_processed_runtime c_api_processed_runtime_t;
+typedef struct c_api_processed_handle c_api_processed_handle_t;
+
+#endif

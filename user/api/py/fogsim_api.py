@@ -1,16 +1,12 @@
-"""FogSim device SDK (Python, stdlib only, protocol v2).
-
-Mirrors user/api/c/fogsim_api.h. The API returns the real camera JPEG only; the
-optional PUT_PROC processed-image return channel is for debug visualization.
-"""
+"""Legacy FogSim Python SDK wrapper backed by sim_api C library."""
 
 from __future__ import annotations
 
 import math
-import socket
-import struct
 from dataclasses import dataclass
 from typing import Optional, Tuple
+
+from user.api.py_api import sim_backend as _sim
 
 PROTO_VERSION = 2
 
@@ -33,6 +29,8 @@ _ERR_NAMES = {
     "BAD_CONFIG": ERR_BAD_CONFIG, "BAD_IMAGE": ERR_BAD_IMAGE,
 }
 
+_ERR_TEXT = {v: k for k, v in _ERR_NAMES.items()}
+
 TYPE_HELLO = 0x00
 TYPE_SET_SERVO = 0x01
 TYPE_SET_MOTORSPEED = 0x02
@@ -49,11 +47,7 @@ MODE_COLOR = 0
 MODE_GRAY = 1
 FMT_JPEG = 1
 
-MAX_PAYLOAD = 4 * 1024 * 1024
-HEADER = struct.Struct("<BBBBI")
-FB_HEADER = struct.Struct("<IHHBBBBQI")  # 24 bytes; capture_ns at offset 12
-IMU_PAYLOAD = struct.Struct("<ffffffQ")
-CAM_INIT_STRUCT = struct.Struct("<HHBBH")
+_FB_CAP = 2 * 1024 * 1024
 
 
 class FogSimError(Exception):
@@ -61,6 +55,19 @@ class FogSimError(Exception):
         self.code = code
         self.text = text
         super().__init__(f"{text or 'ERROR'} ({code})")
+
+
+def _raise_rc(rc: int) -> None:
+    if rc == 0:
+        return
+    code = int(rc)
+    if code in _ERR_TEXT:
+        raise FogSimError(code, _ERR_TEXT[code])
+    if code == _sim.SIM_API_ERR_NOT_CONNECTED:
+        raise ConnectionError("not connected")
+    if code == _sim.SIM_API_ERR_TIMEOUT:
+        raise FogSimError(-1000, "timeout")
+    raise FogSimError(-1000, f"sim_api error {code}")
 
 
 def _map_error(payload: bytes) -> FogSimError:
@@ -130,37 +137,33 @@ class ImuSample:
     gz: float
     ts_ns: int
 
+
 class FogSimDevice:
     def __init__(self) -> None:
-        self.sock: Optional[socket.socket] = None
+        self._ctx = None
         self._proc_seq = 0
+        self._cam_cfg: Optional[Tuple[int, int, int, int]] = None
+        self._fb_buf = bytearray(_FB_CAP)
+        self.sock = None
 
     def connect(self, host: str, port: int, token: str, timeout: float = 2.0) -> None:
         if not (1 <= len(token) <= 64):
             raise FogSimError(ERR_BAD_TOKEN, "BAD_TOKEN")
-        sock = socket.create_connection((host, port), timeout=timeout)
-        sock.settimeout(timeout)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        self.sock = sock
-        try:
-            tb = token.encode("utf-8")
-            self._send_frame(TYPE_HELLO, bytes([PROTO_VERSION, len(tb)]) + tb)
-            typ, payload = self._read_frame()
-            if typ == TYPE_ERROR:
-                raise _map_error(payload)
-            if typ != TYPE_HELLO or payload:
-                raise FogSimError(-1000, "bad handshake response")
-        except Exception:
-            self.close()
-            raise
+        self.close()
+        rc, ctx = _sim.sim_open(host, int(port), token, timeout)
+        if rc != 0:
+            _raise_rc(rc)
+        self._ctx = ctx
+        self._proc_seq = 0
+        self._cam_cfg = None
 
     def close(self) -> None:
-        if self.sock is not None:
+        if self._ctx is not None:
             try:
-                self.sock.close()
+                _sim.sim_close(self._ctx)
             finally:
-                self.sock = None
+                self._ctx = None
+        self.sock = None
 
     def __enter__(self):
         return self
@@ -168,109 +171,66 @@ class FogSimDevice:
     def __exit__(self, exc_type, exc, tb):
         self.close()
 
-    def _send_frame(self, typ: int, payload: bytes = b"") -> None:
-        if self.sock is None:
+    def _require_ctx(self):
+        if self._ctx is None:
             raise ConnectionError("not connected")
-        self.sock.sendall(HEADER.pack(typ, 0, 0, 0, len(payload)) + payload)
-
-    def _recv_exact(self, n: int) -> bytes:
-        if self.sock is None:
-            raise ConnectionError("not connected")
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
-                raise ConnectionError("connection closed")
-            buf.extend(chunk)
-        return bytes(buf)
-
-    def _read_frame(self) -> Tuple[int, bytes]:
-        h = self._recv_exact(8)
-        typ, _, _, _, plen = HEADER.unpack(h)
-        if plen > MAX_PAYLOAD:
-            raise FogSimError(ERR_BAD_LEN, "BAD_LEN")
-        payload = self._recv_exact(plen) if plen else b""
-        return typ, payload
+        return self._ctx
 
     def set_servo(self, servo_deg: float) -> None:
+        ctx = self._require_ctx()
         if not math.isfinite(servo_deg):
             return
-        self._send_frame(TYPE_SET_SERVO, struct.pack("<f", float(servo_deg)))
+        _raise_rc(_sim.sim_set_servo(ctx, float(servo_deg)))
 
     def set_motorspeed(self, left_mps: float, right_mps: float) -> None:
+        ctx = self._require_ctx()
         if not (math.isfinite(left_mps) and math.isfinite(right_mps)):
             return
-        self._send_frame(TYPE_SET_MOTORSPEED,
-                         struct.pack("<ff", float(left_mps), float(right_mps)))
+        _raise_rc(_sim.sim_set_motorspeed(ctx, float(left_mps), float(right_mps)))
 
     def cam_init(self, width: int, height: int, gray: bool = False,
                  quality: int = 80) -> Tuple[int, int, int, int]:
-        """Request GET_FB output format; returns effective (w, h, mode, quality)."""
-        if self.sock is None:
-            raise ConnectionError("not connected")
-        payload = CAM_INIT_STRUCT.pack(int(width), int(height),
-                                       MODE_GRAY if gray else MODE_COLOR,
-                                       int(quality), 0)
-        self._send_frame(TYPE_CAM_INIT, payload)
-        for _ in range(4):
-            typ, resp = self._read_frame()
-            if typ == TYPE_ERROR:
-                raise _map_error(resp)
-            if typ == TYPE_CAM_INIT_OK and len(resp) == 8:
-                w, h, mode, q, _rsv = CAM_INIT_STRUCT.unpack(resp)
-                return int(w), int(h), int(mode), int(q)
-            if typ in (TYPE_FB, TYPE_IMU):
-                continue
-        raise FogSimError(-1000, "no CAM_INIT_OK response")
+        ctx = self._require_ctx()
+        rc, cfg = _sim.sim_cam_init(
+            ctx, int(width), int(height), MODE_GRAY if gray else MODE_COLOR,
+            int(quality))
+        _raise_rc(rc)
+        result = (int(cfg.width), int(cfg.height), int(cfg.mode), int(cfg.quality))
+        self._cam_cfg = result
+        return result
 
     def get_framebuffer(self) -> Tuple[FbMeta, bytes]:
-        """Pull the real camera frame as JPEG bytes."""
-        if self.sock is None:
-            raise ConnectionError("not connected")
-        self._send_frame(TYPE_GET_FB)
-        for _ in range(8):
-            typ, payload = self._read_frame()
-            if typ == TYPE_ERROR:
-                raise _map_error(payload)
-            if typ != TYPE_FB:
-                continue
-            if len(payload) < 24:
-                raise FogSimError(-1000, "short FB header")
-            (seq, w, h, fmt, mode, quality, _rsv,
-             capture_ns, nbytes) = FB_HEADER.unpack_from(payload, 0)
-            if fmt != FMT_JPEG or len(payload) != 24 + nbytes or nbytes <= 0:
-                raise FogSimError(-1000, "bad FB payload")
-            jpeg = payload[24:24 + nbytes]
-            if not (jpeg[:2] == b"\xff\xd8" and jpeg[-2:] == b"\xff\xd9"):
-                raise FogSimError(-1000, "bad JPEG payload")
-            meta = FbMeta(seq=seq, width=w, height=h, format=fmt,
-                          capture_ns=capture_ns, bytes=nbytes,
-                          mode=mode, quality=quality)
-            return meta, jpeg
-        raise FogSimError(-1000, "no FB response")
+        ctx = self._require_ctx()
+        if self._cam_cfg is not None:
+            w, h, mode, quality = self._cam_cfg
+            use_cfg = True
+        else:
+            w = h = mode = quality = 0
+            use_cfg = False
+        rc, meta = _sim.sim_get_fb(
+            ctx, use_cfg, w, h, mode, quality, self._fb_buf, len(self._fb_buf))
+        _raise_rc(rc)
+        out = FbMeta(seq=int(meta.seq), width=int(meta.width),
+                     height=int(meta.height), format=int(meta.format),
+                     capture_ns=int(meta.capture_ns), bytes=int(meta.bytes),
+                     mode=int(meta.mode), quality=int(meta.quality))
+        return out, bytes(self._fb_buf[:out.bytes])
 
     def get_imu(self) -> ImuSample:
-        if self.sock is None:
-            raise ConnectionError("not connected")
-        self._send_frame(TYPE_GET_IMU)
-        for _ in range(5):
-            typ, payload = self._read_frame()
-            if typ == TYPE_ERROR:
-                raise _map_error(payload)
-            if typ != TYPE_IMU or len(payload) != 32:
-                continue
-            vals = IMU_PAYLOAD.unpack(payload)
-            return ImuSample(*vals)
-        raise FogSimError(-1000, "no IMU response")
+        ctx = self._require_ctx()
+        rc, sample = _sim.sim_get_imu(ctx)
+        _raise_rc(rc)
+        return ImuSample(ax=float(sample.ax), ay=float(sample.ay),
+                         az=float(sample.az), gx=float(sample.gx),
+                         gy=float(sample.gy), gz=float(sample.gz),
+                         ts_ns=int(sample.ts_ns))
 
     def send_processed(self, jpeg: bytes, width: Optional[int] = None,
                        height: Optional[int] = None,
                        gray: Optional[bool] = None, *,
                        quality: int = 80, seq: Optional[int] = None,
                        capture_ns: int = 0) -> None:
-        """Optionally push a lower-controller processed JPEG (no ACK)."""
-        if self.sock is None:
-            raise ConnectionError("not connected")
+        ctx = self._require_ctx()
         dims = jpeg_dimensions(jpeg)
         if dims is None:
             raise FogSimError(ERR_BAD_IMAGE, "BAD_IMAGE: not a valid JPEG")
@@ -284,14 +244,13 @@ class FogSimDevice:
         if seq is None:
             self._proc_seq += 1
             seq = self._proc_seq
-        header = FB_HEADER.pack(
-            int(seq) & 0xFFFFFFFF, int(width), int(height), FMT_JPEG,
-            MODE_GRAY if gray else MODE_COLOR, int(quality) & 0xFF, 0,
-            int(capture_ns), len(jpeg))
-        self._send_frame(TYPE_PUT_PROC, header + jpeg)
+        rc = _sim.sim_send_processed(
+            ctx, jpeg, int(width), int(height),
+            MODE_GRAY if gray else MODE_COLOR, int(quality), int(seq),
+            int(capture_ns))
+        _raise_rc(rc)
 
     push_processed = send_processed
 
 
 FogSimClient = FogSimDevice
-

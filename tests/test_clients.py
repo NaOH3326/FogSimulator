@@ -100,7 +100,9 @@ def test_python_client_and_c_probe_against_gateway(manager, gateway, tmp_path):
     probe = tmp_path / "client_probe"
     subprocess.run(["gcc", "-std=c99", "-O2", "-Wall", "-Wextra",
                     str(ROOT / "tests" / "cpp" / "client_probe.c"),
-                    "-o", str(probe)], check=True)
+                    str(ROOT / "user" / "api" / "c" / "fogsim_api.c"),
+                    str(ROOT / "user" / "api" / "sim_api" / "sim_api.c"),
+                    "-pthread", "-o", str(probe)], check=True)
     res = subprocess.run([str(probe), "127.0.0.1", str(gateway), "tok"],
                          capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stderr
@@ -120,7 +122,10 @@ def test_client_examples_compile(tmp_path):
     lap = tmp_path / "lap_demo"
     r = subprocess.run(["gcc", "-std=c99", "-O2", "-Wall", "-Wextra",
                         str(ROOT / "user" / "examples" / "c" / "lap_demo.c"),
-                        "-o", str(lap), "-lm"], capture_output=True, text=True)
+                        str(ROOT / "user" / "api" / "c" / "fogsim_api.c"),
+                        str(ROOT / "user" / "api" / "sim_api" / "sim_api.c"),
+                        "-pthread", "-o", str(lap), "-lm"],
+                       capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert not r.stderr.strip(), r.stderr
     assert lap.exists()
