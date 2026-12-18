@@ -118,18 +118,6 @@ static err_code_t check_processed(c_api_processed_handle_t *handle,
     return ERR_OK;
 }
 
-static err_code_t check_telemetry(c_api_telemetry_handle_t *handle,
-                                  c_api_telemetry_param_t **param,
-                                  c_api_telemetry_runtime_t **runtime) {
-    if (!handle) return ERR_HANDLE_NULL;
-    if (!handle->object_param) return ERR_HANDLE_PARAM_NULL;
-    if (!handle->object_runtime) return ERR_HANDLE_RUNTIME_NULL;
-    if (!handle->object_runtime->sim_ctx) return ERR_HANDLE_NOT_BOUND;
-    *param = handle->object_param;
-    *runtime = handle->object_runtime;
-    return ERR_OK;
-}
-
 err_code_t c_api_motor_init(c_api_motor_param_t *param,
                             c_api_motor_runtime_t *runtime,
                             c_api_motor_handle_t *handle) {
@@ -221,27 +209,6 @@ err_code_t c_api_processed_init(c_api_processed_param_t *param,
     return ERR_OK;
 }
 
-err_code_t c_api_telemetry_init(c_api_telemetry_param_t *param,
-                                c_api_telemetry_runtime_t *runtime,
-                                c_api_telemetry_handle_t *handle) {
-    if (!handle) return ERR_HANDLE_NULL;
-    if (!param || !runtime) return ERR_NULL_PTR;
-    if (!param->config) return ERR_INVALID_PARAM;
-    void *ctx = NULL;
-    err_code_t err = open_sim(param->config, &ctx);
-    if (err != ERR_OK) return err;
-    runtime->seq = 0;
-    runtime->step_ctr = 0;
-    runtime->sim_time_ns = 0;
-    runtime->capture_ns = 0;
-    runtime->pose_x = runtime->pose_y = runtime->pose_yaw = 0.0f;
-    runtime->reserved = 0;
-    runtime->sim_ctx = ctx;
-    handle->object_param = param;
-    handle->object_runtime = runtime;
-    return ERR_OK;
-}
-
 err_code_t c_api_set_motorspeed(c_api_motor_handle_t *handle) {
     c_api_motor_param_t *param = NULL;
     c_api_motor_runtime_t *runtime = NULL;
@@ -311,27 +278,6 @@ err_code_t c_api_get_fb(c_api_fb_handle_t *handle) {
     runtime->seq = meta.seq;
     runtime->capture_ns = meta.capture_ns;
     (void)out_len;
-    return ERR_OK;
-}
-
-err_code_t c_api_get_telemetry(c_api_telemetry_handle_t *handle) {
-    c_api_telemetry_param_t *param = NULL;
-    c_api_telemetry_runtime_t *runtime = NULL;
-    err_code_t err = check_telemetry(handle, &param, &runtime);
-    if (err != ERR_OK) return err;
-    (void)param;
-    sim_api_telemetry_t telemetry;
-    memset(&telemetry, 0, sizeof(telemetry));
-    int32_t rc = sim_api_get_telemetry((sim_api_ctx_t*)runtime->sim_ctx, &telemetry);
-    if (rc != SIM_API_OK) return map_sim_error(rc);
-    runtime->seq = telemetry.seq;
-    runtime->step_ctr = telemetry.step_ctr;
-    runtime->sim_time_ns = telemetry.sim_time_ns;
-    runtime->capture_ns = telemetry.capture_ns;
-    runtime->pose_x = telemetry.pose_x;
-    runtime->pose_y = telemetry.pose_y;
-    runtime->pose_yaw = telemetry.pose_yaw;
-    runtime->reserved = telemetry.reserved;
     return ERR_OK;
 }
 

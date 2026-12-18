@@ -48,15 +48,6 @@ err_code_t c_api_processed_init(c_api_processed_param_t *param,
     return ERR_NOT_SUPPORTED;
 }
 
-err_code_t c_api_telemetry_init(c_api_telemetry_param_t *param,
-                                c_api_telemetry_runtime_t *runtime,
-                                c_api_telemetry_handle_t *handle) {
-    (void)param;
-    (void)runtime;
-    (void)handle;
-    return ERR_NOT_SUPPORTED;
-}
-
 err_code_t c_api_set_motorspeed(c_api_motor_handle_t *handle) {
     (void)handle;
     return ERR_NOT_SUPPORTED;
@@ -73,11 +64,6 @@ err_code_t c_api_get_imu(c_api_imu_handle_t *handle) {
 }
 
 err_code_t c_api_get_fb(c_api_fb_handle_t *handle) {
-    (void)handle;
-    return ERR_NOT_SUPPORTED;
-}
-
-err_code_t c_api_get_telemetry(c_api_telemetry_handle_t *handle) {
     (void)handle;
     return ERR_NOT_SUPPORTED;
 }

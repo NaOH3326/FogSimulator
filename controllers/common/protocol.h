@@ -21,10 +21,8 @@ constexpr uint8_t kTypeSetServo = 0x01;
 constexpr uint8_t kTypeSetMotorSpeed = 0x02;
 constexpr uint8_t kTypeGetFb = 0x10;
 constexpr uint8_t kTypeGetImu = 0x11;
-constexpr uint8_t kTypeGetTelemetry = 0x14;
 constexpr uint8_t kTypeFb = 0x81;
 constexpr uint8_t kTypeImu = 0x82;
-constexpr uint8_t kTypeTelemetry = 0x83;
 constexpr uint8_t kTypeError = 0x8F;
 
 constexpr uint8_t kFmtRgb888 = 0;

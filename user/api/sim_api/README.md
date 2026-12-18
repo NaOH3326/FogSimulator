@@ -13,7 +13,7 @@ C 程序可链接 `libsim_api.so` 或直接编译 `sim_api.c`；Python 侧由 `u
 ```c
 sim_api_open / sim_api_close
 sim_api_set_motorspeed / sim_api_set_servo
-sim_api_cam_init / sim_api_get_fb / sim_api_get_imu / sim_api_get_telemetry
+sim_api_cam_init / sim_api_get_fb / sim_api_get_imu
 sim_api_send_processed
 ```
 

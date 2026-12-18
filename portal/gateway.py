@@ -29,8 +29,6 @@ HEADER = struct.Struct("<BBBBI")
 FB_HEADER = struct.Struct("<IHHBBBBQI")  # 24 bytes; capture_ns at offset 12
 IMU_PAYLOAD = struct.Struct("<ffffffQ")  # 32 bytes
 CAM_INIT_STRUCT = struct.Struct("<HHBBH")  # 8 bytes
-# seq, step_ctr, sim_time_ns, capture_ns, pose_x, pose_y, pose_yaw, reserved
-TELEMETRY_PAYLOAD = struct.Struct("<IIQQfffI")  # 40 bytes
 
 TYPE_HELLO = 0x00
 TYPE_SET_SERVO = 0x01
@@ -39,10 +37,8 @@ TYPE_GET_FB = 0x10
 TYPE_GET_IMU = 0x11
 TYPE_CAM_INIT = 0x12
 TYPE_PUT_PROC = 0x13
-TYPE_GET_TELEMETRY = 0x14
 TYPE_FB = 0x81
 TYPE_IMU = 0x82
-TYPE_TELEMETRY = 0x83
 TYPE_ERROR = 0x8F
 TYPE_CAM_INIT_OK = 0x92
 
@@ -354,12 +350,6 @@ class GatewayServer:
                         break
                     await self._handle_get_imu(writer, buf)
                     continue
-                if msg_type == TYPE_GET_TELEMETRY:
-                    if len(payload) != 0:
-                        await send_error(writer, "BAD_LEN")
-                        break
-                    await self._handle_get_telemetry(writer, buf)
-                    continue
                 if msg_type == TYPE_CAM_INIT:
                     if len(payload) != CAM_INIT_STRUCT.size:
                         await send_error(writer, "BAD_LEN")
@@ -389,7 +379,7 @@ class GatewayServer:
                     if err:
                         await send_error(writer, err)
                     continue
-                if msg_type in (TYPE_FB, TYPE_IMU, TYPE_TELEMETRY, TYPE_ERROR, TYPE_CAM_INIT_OK):
+                if msg_type in (TYPE_FB, TYPE_IMU, TYPE_ERROR, TYPE_CAM_INIT_OK):
                     await send_error(writer, "BAD_STATE")
                     break
                 await send_error(writer, "UNKNOWN_TYPE")
@@ -498,25 +488,4 @@ class GatewayServer:
             return
         payload = IMU_PAYLOAD.pack(s.ax, s.ay, s.az, s.gx, s.gy, s.gz, int(s.ts_ns))
         await send_frame(writer, TYPE_IMU, payload)
-
-    async def _handle_get_telemetry(self, writer: asyncio.StreamWriter,
-                                    buf: StateBuffer) -> None:
-        try:
-            meta = buf.raw.read_meta()
-        except Exception:
-            await send_error(writer, "NO_FRAME")
-            return
-        if not meta.valid:
-            await send_error(writer, "NO_FRAME")
-            return
-        try:
-            step_ctr, sim_time_ns = buf.sim_counters()
-        except Exception:
-            step_ctr, sim_time_ns = 0, int(meta.capture_ns)
-        payload = TELEMETRY_PAYLOAD.pack(
-            int(meta.seq) & 0xFFFFFFFF, int(step_ctr) & 0xFFFFFFFF,
-            int(sim_time_ns) & 0xFFFFFFFFFFFFFFFF,
-            int(meta.capture_ns) & 0xFFFFFFFFFFFFFFFF,
-            float(meta.pose_x), float(meta.pose_y), float(meta.pose_yaw), 0)
-        await send_frame(writer, TYPE_TELEMETRY, payload)
 

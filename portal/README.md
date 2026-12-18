@@ -7,7 +7,7 @@ portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World /
 - `app.py`：路由、页面渲染、MJPEG 与回传图像流。
 - `sessions.py`：会话状态、子进程启动与停止、健康检查、数据快照，状态保存在 SQLite。
 - `buffers.py`：读取 `/dev/shm/fogsim/<sid>/state.bin`，取得视频帧、仿真状态和心跳。
-- `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，处理 `GET_FB`、`GET_TELEMETRY`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
+- `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
 - `worlds.py`、`vehicles.py`、`envconfigs.py`：三类配置的校验、存取和删除。
 - `generators.py`：表单生成 World、Vehicle 和路线，以及路线预览渲染。
 - `static/worldgen.js`、`static/routegen.js`、`static/envconfig.js`：World 画布编辑器、路线编辑器和 Envconfig 可视化编辑器。

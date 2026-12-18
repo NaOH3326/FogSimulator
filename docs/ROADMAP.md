@@ -52,8 +52,7 @@ FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用�
 | 工具链 | GCC/G++ 13、Make、CMake、Ninja、Python 3.12 |
 | 硬件 | 22GB DDR5 + AMD AI 7 H350，优先硬件渲染，初始 `MAX_SESSIONS=2` |
 | 仿真模式 | 默认 `WEBOTS_MODE=realtime`；headless/参数迭代可用 `WEBOTS_MODE=fast` |
-| 遥测通道 | 新增 `GET_TELEMETRY` 及 `c_api_get_telemetry` / `py_api.c_api_get_telemetry`，提供真值位姿、仿真时间、帧序号；不向沙箱暴露 `state.bin` |
-| Agent headless API | 新增纯 HTTP 的 headless 运行接口：上传源码/压缩包 -> 服务器编译并 headless 快速运行 -> 返回 JSON/JSONL 遥测、日志和可选帧数据；代理本地无需 SDK/Webots/工具链 |
+| Agent headless API | 新增纯 HTTP 的 headless 运行接口：上传源码/压缩包 -> 服务器编译并 headless 快速运行 -> agent 通过 HTTP 读取 shell/日志内容；不新增 SDK 接口，用户程序用 `printf` / `print` 自行决定输出数据 |
 | 外部连接 | 不保留 |
 
 ## 3. 总体架构
@@ -280,18 +279,20 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ## 6.5 Agent headless HTTP 运行模式
 
-目标：agent / 用户在本地没有任何 Webots、编译器、SDK、Unix socket 或共享内存，只需要一个 HTTP 客户端（curl、Python requests、agent 的工具调用）即可自动上传代码并快速拿到仿真数据。
+目标：agent / 用户在本地没有任何 Webots、编译器、SDK、Unix socket 或共享内存，只需要一个 HTTP 客户端（curl、Python requests、agent 的工具调用）即可自动上传代码，并直接读取服务器上的 shell 内容拿到仿真过程和结果。
+
+不新增仿真 SDK 接口、不新增遥测协议、不向沙箱暴露 `state.bin`。人类用户看到的是只读 shell（编译日志、程序 stdout/stderr、服务端提示），agent 通过 HTTP 读取同一份 shell/日志文本。用户程序需要什么数据，就自己用 `printf` / `print` 输出，例如每帧打印一行 JSON。
 
 ```text
 本地 agent（只有 HTTP 客户端）
   -> POST /api/v1/headless/runs (multipart 源码/压缩包 + manifest + world/vehicle/env)
   -> 服务器：安全解压 -> nsjail 编译 -> headless Webots 会话 -> nsjail 运行用户程序
-  -> 服务器侧采集遥测、日志、可选相机帧
+  -> 编译输出、程序 stdout/stderr、运行提示写入 session shell/日志
   -> 返回 job_id；轮询或等待完成
-  -> GET /api/v1/headless/runs/{job_id}/result     JSON 摘要/遥测/日志
-  -> GET /api/v1/headless/runs/{job_id}/telemetry.jsonl
-  -> GET /api/v1/headless/runs/{job_id}/frames.zip?stride=N
-  -> GET /api/v1/headless/runs/{job_id}/logs
+  -> GET /api/v1/headless/runs/{job_id}/result   状态、退出码、仿真摘要
+  -> GET /api/v1/headless/runs/{job_id}/shell    当前/最终的 shell 文本（与人类看到的一致）
+  -> GET /api/v1/headless/runs/{job_id}/logs     compile.log / controller.log 等原始日志
+  -> 可选：GET /api/v1/headless/runs/{job_id}/frames  复用会话视图的帧数据
 ```
 
 约定：
@@ -299,26 +300,27 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - 认证：可信用户使用 HTTPS + API key（`Authorization: Bearer <key>`）或登录态；API key 从服务端环境变量读取，不写入 URL；
 - 前置能力：依赖阶段 2/3 的 workspace 上传、manifest、nsjail 编译/运行和 session 自动启动；
 - 运行模式：默认使用 Webots `--batch` + Xvfb 的 headless 会话，不启用浏览器；批量参数迭代允许 `WEBOTS_MODE=fast`；
-- 用户代码仍通过当前会话的 `api.sock` 自动连接，使用已有 `c_api` / `py_api`；
-- 服务端采集器独立于用户程序读取 `state.bin` 的 raw 元数据和帧数据，生成：
-  - `telemetry.jsonl`：每帧 `seq`、`step_ctr`、`sim_time_ns`、`capture_ns`、`pose_x`、`pose_y`、`pose_yaw`；
-  - 可选 `frames.zip`：按 `seq` 命名的 JPEG 帧，可按 `stride` 抽样；
-  - `compile.log`、`controller.log`、退出码、仿真时间、帧数；
-- 默认建议返回值：
+- 用户代码仍通过当前会话的 `api.sock` 自动连接，使用现有 `c_api` / `py_api`，不扩展最外层 API；
+- shell 内容兼容人类界面和 agent：
+  - 人类通过只读 ttyd 查看同一 session 终端；
+  - agent 通过 HTTP 拉取文本快照或增量（也可用 SSE），不需要浏览器和 WebSocket 客户端；
+  - 编译日志、程序输出、服务端状态提示都在同一可读取的文本流中；
+- 数据由用户程序自行输出：
+  - C/C++ 使用 `printf` + `fflush(stdout)`（运行环境可设 `stdbuf -oL`）；
+  - Python 使用 `print(..., flush=True)`，运行环境设置 `PYTHONUNBUFFERED=1`；
+  - 服务端只负责捕获并暴露 shell/日志，不解释用户输出格式；
+- 默认结果：
   - `status`：`ok` / `compile_error` / `runtime_error` / `timeout`；
-  - `telemetry`（JSONL）和可选 `frames`（zip）；
-  - `result` JSON 包含元数据、编译/运行摘要和各数据下载 URL；
+  - `result` JSON 包含元数据、编译/运行摘要、退出码和日志/ shell 下载地址；
+  - 用户自定义数据通过 shell 文本返回，不做单独遥测文件；
 - 快速性：
   - 源码上传、编译、Webots 启动、运行和返回数据的总延迟需要记录；
   - 初期每个 job 使用独立 headless 会话，保留后续复用/warm worker 的优化空间；
   - 编译失败或程序崩溃快速返回错误和日志，不等待完整超时；
-  - 用户可通过请求参数指定最大仿真时间、最大帧数、是否返回帧、帧抽样间隔和相机配置；
+  - 用户可通过请求参数指定最大运行时间、最大帧数、是否返回画面和相机配置；
 - 结果保留：
-  - job 目录保留有限时间（例如 1 小时或固定数量），供 agent 下载；
-  - 过期后清理 workspace、产物、telemetry、frames、日志和临时会话；
-- 与已有 `GET_TELEMETRY` 的区别：
-  - `GET_TELEMETRY` 是会话内部程序使用的 live 通道；
-  - `/api/v1/headless/runs` 是本地无环境 agent 的服务器端编译 + 运行 + 结果打包接口。
+  - job 目录保留有限时间（例如 1 小时或固定数量），供 agent 拉取；
+  - 过期后清理 workspace、产物、shell/日志、临时会话和可选帧数据。
 
 ## 7. Shell 与页面
 
@@ -401,15 +403,6 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [x] 固化目标、已定决策、运行策略、组件选型；
 - [x] 在 README 中增加规划文档入口。
 
-### 阶段 1.5：遥测与 headless 数据通道
-
-- [x] `state.bin` 增加只读元数据读取接口，不复制整帧像素；
-- [x] Gateway 增加 `GET_TELEMETRY` / `TELEMETRY`，返回 `seq`、`step_ctr`、`sim_time_ns`、`capture_ns`、真值 `pose_x/y/yaw`；
-- [x] `c_api` / `py_api` 增加 `c_api_telemetry_init` / `c_api_get_telemetry`；
-- [x] 用户程序不需要挂载 `state.bin` 即可获取真值遥测；
-- [x] 保留 Webots `--batch` + Xvfb 的 headless 运行能力，`WEBOTS_MODE=fast` 可用于本地/测试快速迭代；
-- [ ] 如需离线批量数据集/回放，再增加 `telemetry.jsonl` 导出或采集脚本。
-
 ### 阶段 1：会话标识与内部连接
 
 - [x] 去掉用户 token 输入、数据库 token 字段/索引和相关校验；
@@ -445,14 +438,14 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 3.5：Agent headless HTTP API
 
-- [ ] 设计并实现 `/api/v1/headless/runs` 提交、状态查询和结果/遥测/帧/日志下载接口；
+- [ ] 设计并实现 `/api/v1/headless/runs` 提交、状态查询和结果/shell/日志下载接口；
 - [ ] API key 认证（HTTPS + Bearer token）与速率/并发限制；
 - [ ] 复用阶段 2/3 的编译沙箱和运行沙箱；
 - [ ] headless 会话自动启动（无浏览器），支持 `WEBOTS_MODE=fast`；
-- [ ] 服务端采集器生成 `telemetry.jsonl` 和可选 `frames.zip`；
-- [ ] 快速失败：编译错误/程序崩溃立即返回日志；
+- [ ] 将 session shell（编译日志、用户 stdout/stderr、服务端提示）通过 HTTP 暴露给 agent；
+- [ ] 快速失败：编译错误/程序崩溃立即返回 shell/日志；
 - [ ] job 结果 TTL 和磁盘清理；
-- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程。
+- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程（用户程序 `printf` 自定义数据）。
 
 ### 阶段 4：只读 Shell 与会话页面
 

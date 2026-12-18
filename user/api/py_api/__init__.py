@@ -13,7 +13,6 @@ if _backend_name == "car":
         CApiImuParam, CApiImuRuntime, CApiImuHandle,
         CApiFbParam, CApiFbRuntime, CApiFbHandle,
         CApiProcessedParam, CApiProcessedRuntime, CApiProcessedHandle,
-        CApiTelemetryParam, CApiTelemetryRuntime, CApiTelemetryHandle,
     )
 else:
     from . import sim_backend as _backend
@@ -24,7 +23,6 @@ else:
         CApiImuParam, CApiImuRuntime, CApiImuHandle,
         CApiFbParam, CApiFbRuntime, CApiFbHandle,
         CApiProcessedParam, CApiProcessedRuntime, CApiProcessedHandle,
-        CApiTelemetryParam, CApiTelemetryRuntime, CApiTelemetryHandle,
     )
 
 
@@ -48,10 +46,6 @@ def c_api_processed_init(param, runtime, handle):
     return _backend.c_api_processed_init(param, runtime, handle)
 
 
-def c_api_telemetry_init(param, runtime, handle):
-    return _backend.c_api_telemetry_init(param, runtime, handle)
-
-
 def c_api_set_motorspeed(handle):
     return _backend.c_api_set_motorspeed(handle)
 
@@ -66,10 +60,6 @@ def c_api_get_imu(handle):
 
 def c_api_get_fb(handle):
     return _backend.c_api_get_fb(handle)
-
-
-def c_api_get_telemetry(handle):
-    return _backend.c_api_get_telemetry(handle)
 
 
 def c_api_send_processed(handle):

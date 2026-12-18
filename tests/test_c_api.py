@@ -44,11 +44,6 @@ def test_python_c_api_gateway(manager, gateway):
                            width=64, height=36, format=FMT_JPEG, mode=0,
                            quality=80), jpg)
     ext.write_imu(0, 1, (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), 123)
-    ext.raw.write(FrameMeta(epoch=0, seq=21, capture_ns=777, width=128,
-                            height=72, format=0, valid=1,
-                            pose_x=1.5, pose_y=2.25, pose_yaw=-0.5),
-                  bytes(128 * 72 * 4))
-    ext.set_sim_counters(33, 66000000)
 
     cfg = py_api.CApiSimConfig(socket_path=sock, session="cccc0008", timeout_s=2.0)
     motor_p = py_api.CApiMotorParam(config=cfg)
@@ -66,9 +61,6 @@ def test_python_c_api_gateway(manager, gateway):
     proc_p = py_api.CApiProcessedParam(config=cfg)
     proc_r = py_api.CApiProcessedRuntime()
     proc_h = py_api.CApiProcessedHandle()
-    tele_p = py_api.CApiTelemetryParam(config=cfg)
-    tele_r = py_api.CApiTelemetryRuntime()
-    tele_h = py_api.CApiTelemetryHandle()
 
     for fn, args in (
         (py_api.c_api_motor_init, (motor_p, motor_r, motor_h)),
@@ -76,7 +68,6 @@ def test_python_c_api_gateway(manager, gateway):
         (py_api.c_api_imu_init, (imu_p, imu_r, imu_h)),
         (py_api.c_api_fb_init, (fb_p, fb_r, fb_h)),
         (py_api.c_api_processed_init, (proc_p, proc_r, proc_h)),
-        (py_api.c_api_telemetry_init, (tele_p, tele_r, tele_h)),
     ):
         assert fn(*args) == py_api.ERR_OK
     assert motor_h.object_param is motor_p and motor_h.object_runtime is motor_r
@@ -84,12 +75,6 @@ def test_python_c_api_gateway(manager, gateway):
     assert py_api.c_api_get_imu(imu_h) == py_api.ERR_OK
     assert imu_r.az == pytest.approx(9.81, abs=1e-4) and imu_r.ts_ns == 123
     assert imu_r.seq == 1
-
-    assert py_api.c_api_get_telemetry(tele_h) == py_api.ERR_OK
-    assert (tele_r.seq, tele_r.step_ctr, tele_r.sim_time_ns, tele_r.capture_ns) == (
-        21, 33, 66000000, 777)
-    assert (tele_r.pose_x, tele_r.pose_y, tele_r.pose_yaw) == pytest.approx(
-        (1.5, 2.25, -0.5))
 
     assert py_api.c_api_get_fb(fb_h) == py_api.ERR_OK
     assert (fb_r.seq, fb_r.width, fb_r.height, fb_r.bytes) == (7, 64, 36, len(jpg))
@@ -140,7 +125,7 @@ def test_python_c_api_gateway(manager, gateway):
     assert bad_h.object_param is None
 
     from user.api.py_api import sim_backend
-    for rt in (motor_r, servo_r, imu_r, fb_r, proc_r, tele_r):
+    for rt in (motor_r, servo_r, imu_r, fb_r, proc_r):
         if getattr(rt, "sim_ctx", 0):
             sim_backend.sim_close(rt.sim_ctx)
             rt.sim_ctx = 0
@@ -159,11 +144,6 @@ def test_c_api_probe_and_car_stub_compile(manager, gateway, tmp_path):
                            width=64, height=36, format=FMT_JPEG, mode=0,
                            quality=80), jpg)
     ext.write_imu(0, 1, (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), 123)
-    ext.raw.write(FrameMeta(epoch=0, seq=21, capture_ns=777, width=128,
-                            height=72, format=0, valid=1,
-                            pose_x=1.5, pose_y=2.25, pose_yaw=-0.5),
-                  bytes(128 * 72 * 4))
-    ext.set_sim_counters(33, 66000000)
 
     probe = tmp_path / "c_api_probe"
     r = subprocess.run([
@@ -185,7 +165,6 @@ def test_c_api_probe_and_car_stub_compile(manager, gateway, tmp_path):
     assert "imu ts=123 seq=1" in res.stdout
     assert "fb seq=7 64x36 bytes=" in res.stdout
     assert "cam cfg rc=-411" in res.stdout
-    assert "telemetry seq=21 step=33 sim_ns=66000000 cap_ns=777 pose=1.500,2.250,-0.500" in res.stdout
     assert "control ok" in res.stdout
     cfg = ext.read_cam_config_request()
     assert (cfg.width, cfg.height, cfg.mode, cfg.quality) == (64, 36, 0, 75)

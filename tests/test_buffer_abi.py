@@ -77,9 +77,6 @@ def test_cpp_create_python_read(state_probe, shm_root):
         assert (raw.meta.epoch, raw.meta.seq, raw.meta.capture_ns) == (2, 7, 42)
         assert raw.meta.valid == 1 and raw.meta.width == 64 and raw.meta.height == 48
         assert raw.meta.pose_x == pytest.approx(1.0)
-        meta_only = b.raw.read_meta()
-        assert (meta_only.seq, meta_only.capture_ns) == (7, 42)
-        assert meta_only.pose_x == pytest.approx(1.0)
         assert len(raw.pixels) == 64 * 48 * 4
         assert raw.pixels[:4] == bytes([0, 1, 2, 3])
         assert b.processed.read().meta.valid == 0

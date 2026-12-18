@@ -67,19 +67,6 @@ class SimApiCamConfig(ctypes.Structure):
     ]
 
 
-class SimApiTelemetry(ctypes.Structure):
-    _fields_ = [
-        ("seq", ctypes.c_uint32),
-        ("step_ctr", ctypes.c_uint32),
-        ("sim_time_ns", ctypes.c_uint64),
-        ("capture_ns", ctypes.c_uint64),
-        ("pose_x", ctypes.c_float),
-        ("pose_y", ctypes.c_float),
-        ("pose_yaw", ctypes.c_float),
-        ("reserved", ctypes.c_uint32),
-    ]
-
-
 _LIB = None
 
 
@@ -126,10 +113,6 @@ def get_lib():
     lib.sim_api_get_fb.restype = ctypes.c_int32
     lib.sim_api_get_imu.argtypes = [ctypes.c_void_p, ctypes.POINTER(SimApiImu)]
     lib.sim_api_get_imu.restype = ctypes.c_int32
-    lib.sim_api_get_telemetry.argtypes = [
-        ctypes.c_void_p, ctypes.POINTER(SimApiTelemetry),
-    ]
-    lib.sim_api_get_telemetry.restype = ctypes.c_int32
     lib.sim_api_send_processed.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint32,
         ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint8, ctypes.c_uint8,
@@ -225,12 +208,6 @@ def sim_get_imu(ctx) -> Tuple[int, SimApiImu]:
     return rc, sample
 
 
-def sim_get_telemetry(ctx) -> Tuple[int, SimApiTelemetry]:
-    sample = SimApiTelemetry()
-    rc = int(get_lib().sim_api_get_telemetry(ctx, ctypes.byref(sample)))
-    return rc, sample
-
-
 def sim_send_processed(ctx, jpeg: bytes, width: int, height: int,
                        mode: int, quality: int, seq: int, capture_ns: int) -> int:
     if not jpeg:
@@ -253,7 +230,6 @@ from .sim_handles import (
     CApiImuParam, CApiImuRuntime, CApiImuHandle,
     CApiFbParam, CApiFbRuntime, CApiFbHandle,
     CApiProcessedParam, CApiProcessedRuntime, CApiProcessedHandle,
-    CApiTelemetryParam, CApiTelemetryRuntime, CApiTelemetryHandle,
 )
 
 
@@ -354,25 +330,6 @@ def c_api_processed_init(param: CApiProcessedParam, runtime: CApiProcessedRuntim
     return errors.ERR_OK
 
 
-def c_api_telemetry_init(param: CApiTelemetryParam, runtime: CApiTelemetryRuntime,
-                         handle: CApiTelemetryHandle) -> int:
-    ctx, err = _make_ctx(param, runtime, handle)
-    if err != errors.ERR_OK:
-        return err
-    runtime.seq = 0
-    runtime.step_ctr = 0
-    runtime.sim_time_ns = 0
-    runtime.capture_ns = 0
-    runtime.pose_x = 0.0
-    runtime.pose_y = 0.0
-    runtime.pose_yaw = 0.0
-    runtime.reserved = 0
-    runtime.sim_ctx = ctx
-    handle.object_param = param
-    handle.object_runtime = runtime
-    return errors.ERR_OK
-
-
 def _check_handle(handle, prefix):
     if handle is None:
         return None, None, errors.ERR_HANDLE_NULL
@@ -451,24 +408,6 @@ def c_api_get_fb(handle: CApiFbHandle) -> int:
     runtime.quality = int(meta.quality)
     runtime.seq = int(meta.seq)
     runtime.capture_ns = int(meta.capture_ns)
-    return errors.ERR_OK
-
-
-def c_api_get_telemetry(handle: CApiTelemetryHandle) -> int:
-    _param, runtime, err = _check_handle(handle, "telemetry")
-    if err != errors.ERR_OK:
-        return err
-    rc, sample = sim_get_telemetry(runtime.sim_ctx)
-    if rc != SIM_API_OK:
-        return map_sim_error(rc)
-    runtime.seq = int(sample.seq)
-    runtime.step_ctr = int(sample.step_ctr)
-    runtime.sim_time_ns = int(sample.sim_time_ns)
-    runtime.capture_ns = int(sample.capture_ns)
-    runtime.pose_x = float(sample.pose_x)
-    runtime.pose_y = float(sample.pose_y)
-    runtime.pose_yaw = float(sample.pose_yaw)
-    runtime.reserved = int(sample.reserved)
     return errors.ERR_OK
 
 
