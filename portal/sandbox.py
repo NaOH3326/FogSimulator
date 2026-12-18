@@ -42,7 +42,10 @@ def _probe(name: str, exe: str) -> bool:
     if name == "bwrap":
         cmd = [exe, "--ro-bind", "/", "/", "--unshare-all", "--", "/bin/true"]
     elif name == "nsjail":
-        cmd = [exe, "-Mo", "--chroot", "/", "--", "/bin/true"]
+        # Container runtimes generally reject procfs mounts; use the same
+        # --disable_proc mode as the real compile sandbox for the probe.
+        cmd = [exe, "-Mo", "--quiet", "--chroot", "/", "--disable_proc",
+               "--", "/bin/true"]
     else:
         return False
     try:
