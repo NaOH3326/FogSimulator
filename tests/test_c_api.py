@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -25,24 +26,26 @@ def _jpeg(w=64, h=36, gray=False):
 
 @pytest.fixture
 def gateway(manager):
-    port, stop = start_gateway_thread(manager)
+    gw, stop = start_gateway_thread(manager)
     try:
-        yield port
+        yield gw
     finally:
         stop()
 
 
 def test_python_c_api_gateway(manager, gateway):
-    insert_session(manager, token="tok", sid="cccc0008", status="running")
+    insert_session(manager, sid="cccc0008", status="running")
     buf = make_state_buffer(manager, "cccc0008", 128, 72, free_w=8, free_h=6)
     ext = StateBuffer.open(manager.state_path("cccc0008"))
+    sock = manager.api_socket_path("cccc0008")
+    assert wait_for(lambda: os.path.exists(sock), 3.0)
     jpg = _jpeg(64, 36)
     ext.fb.write(FrameMeta(epoch=0, seq=7, capture_ns=555, valid=1,
                            width=64, height=36, format=FMT_JPEG, mode=0,
                            quality=80), jpg)
     ext.write_imu(0, 1, (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), 123)
 
-    cfg = py_api.CApiSimConfig(host="127.0.0.1", port=gateway, token="tok", timeout_s=2.0)
+    cfg = py_api.CApiSimConfig(socket_path=sock, session="cccc0008", timeout_s=2.0)
     motor_p = py_api.CApiMotorParam(config=cfg)
     motor_r = py_api.CApiMotorRuntime()
     motor_h = py_api.CApiMotorHandle()
@@ -114,7 +117,7 @@ def test_python_c_api_gateway(manager, gateway):
     assert py_api.c_api_set_servo(None) == py_api.ERR_HANDLE_NULL
     assert py_api.c_api_set_servo(py_api.CApiServoHandle()) == py_api.ERR_HANDLE_PARAM_NULL
 
-    bad_cfg = py_api.CApiSimConfig(host="127.0.0.1", port=gateway, token="nope")
+    bad_cfg = py_api.CApiSimConfig(socket_path=sock, session="nope")
     bad_p = py_api.CApiServoParam(config=bad_cfg)
     bad_r = py_api.CApiServoRuntime()
     bad_h = py_api.CApiServoHandle()
@@ -131,9 +134,11 @@ def test_python_c_api_gateway(manager, gateway):
 
 
 def test_c_api_probe_and_car_stub_compile(manager, gateway, tmp_path):
-    insert_session(manager, token="tok", sid="cccc0009", status="running")
+    insert_session(manager, sid="cccc0009", status="running")
     buf = make_state_buffer(manager, "cccc0009", 128, 72, free_w=8, free_h=6)
     ext = StateBuffer.open(manager.state_path("cccc0009"))
+    sock = manager.api_socket_path("cccc0009")
+    assert wait_for(lambda: os.path.exists(sock), 3.0)
     jpg = _jpeg(64, 36)
     ext.fb.write(FrameMeta(epoch=0, seq=7, capture_ns=555, valid=1,
                            width=64, height=36, format=FMT_JPEG, mode=0,
@@ -154,7 +159,7 @@ def test_c_api_probe_and_car_stub_compile(manager, gateway, tmp_path):
     assert r.returncode == 0, r.stderr
     assert not r.stderr.strip(), r.stderr
 
-    res = subprocess.run([str(probe), "127.0.0.1", str(gateway), "tok"],
+    res = subprocess.run([str(probe), sock, "cccc0009"],
                          capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stderr
     assert "imu ts=123 seq=1" in res.stdout

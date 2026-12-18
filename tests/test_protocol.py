@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import socket
 import struct
 import time
@@ -49,15 +50,22 @@ def read_frame(sock):
     return t, (recv_exact(sock, n) if n else b"")
 
 
-def connect(port):
-    s = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+def connect_path(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(2.0)
+    s.connect(path)
     return s
 
 
-def hello_payload(token, ver=2):
-    tb = token.encode()
-    return bytes([ver, len(tb)]) + tb
+def connect_sid(manager, sid):
+    path = manager.api_socket_path(sid)
+    assert wait_for(lambda: os.path.exists(path), 3.0), f"socket not ready: {path}"
+    return connect_path(path)
+
+
+def hello_payload(marker="", ver=2):
+    mb = marker.encode()
+    return bytes([ver, len(mb)]) + mb
 
 
 def expect_error(sock, text):
@@ -74,9 +82,9 @@ def expect_closed(sock):
     assert data == b""
 
 
-def hello(port, token="tok"):
-    s = connect(port)
-    s.sendall(pack(TYPE_HELLO, hello_payload(token)))
+def hello(manager, sid):
+    s = connect_sid(manager, sid)
+    s.sendall(pack(TYPE_HELLO, hello_payload(sid)))
     assert read_frame(s) == (TYPE_HELLO, b"")
     return s
 
@@ -99,66 +107,75 @@ def proc_payload(jpeg, width=64, height=36, gray=False, fmt=1, seq=1,
                           quality, 0, capture_ns, n) + jpeg
 
 
-def _setup(manager, token="tok", status="running", sid="aaaa0001",
+def _setup(manager, status="running", sid="aaaa0001",
            raw_w=128, raw_h=72):
-    insert_session(manager, token=token, sid=sid, status=status)
+    insert_session(manager, sid=sid, status=status)
     buf = make_state_buffer(manager, sid, raw_w, raw_h, free_w=8, free_h=6)
     return buf, manager.state_path(sid)
 
 
 @pytest.fixture
 def gateway(manager):
-    port, stop = start_gateway_thread(manager)
+    gw, stop = start_gateway_thread(manager)
     try:
-        yield port
+        yield gw
     finally:
         stop()
 
+
 def test_handshake_errors_and_busy(manager, gateway):
-    insert_session(manager, token="start", sid="start001", status="starting")
-    s = connect(gateway)
+    buf, _ = _setup(manager, sid="aaaa0001")
+    s = connect_sid(manager, "aaaa0001")
     s.sendall(pack(TYPE_GET_FB))
     expect_error(s, "BAD_STATE")
     expect_closed(s)
+    s.close()
 
-    s = connect(gateway)
-    s.sendall(pack(TYPE_HELLO, hello_payload("bad..token")))
-    expect_error(s, "BAD_TOKEN")
+    s = connect_sid(manager, "aaaa0001")
+    s.sendall(pack(TYPE_HELLO, hello_payload("wrong")))
+    expect_error(s, "BAD_SESSION")
     expect_closed(s)
+    s.close()
 
     for payload, err in (
         (b"\x02", "BAD_LEN"),
         (bytes([2, 5]) + b"abc", "BAD_LEN"),
-        (hello_payload("tok", ver=1), "BAD_VERSION"),
-        (hello_payload("tok", ver=3), "BAD_VERSION"),
-        (hello_payload("start"), "NOT_READY"),
-        (hello_payload("missing"), "BAD_TOKEN"),
+        (hello_payload("aaaa0001", ver=1), "BAD_VERSION"),
+        (hello_payload("aaaa0001", ver=3), "BAD_VERSION"),
     ):
-        s = connect(gateway)
+        s = connect_sid(manager, "aaaa0001")
         s.sendall(pack(TYPE_HELLO, payload))
         expect_error(s, err)
         expect_closed(s)
         s.close()
-    s = connect(gateway)
+
+    insert_session(manager, sid="start001", status="starting")
+    s = connect_sid(manager, "start001")
+    s.sendall(pack(TYPE_HELLO, hello_payload("start001")))
+    expect_error(s, "NOT_READY")
+    expect_closed(s)
+    s.close()
+
+    s = connect_sid(manager, "aaaa0001")
     s.sendall(struct.pack("<BBBBI", TYPE_HELLO, 0, 0, 0, 4 * 1024 * 1024 + 1))
     expect_error(s, "BAD_LEN")
     expect_closed(s)
     s.close()
 
-    _setup(manager, token="tok", sid="aaaa0001")
-    s1 = hello(gateway)
-    s2 = connect(gateway)
-    s2.sendall(pack(TYPE_HELLO, hello_payload("tok")))
+    s1 = hello(manager, "aaaa0001")
+    s2 = connect_sid(manager, "aaaa0001")
+    s2.sendall(pack(TYPE_HELLO, hello_payload("aaaa0001")))
     expect_error(s2, "BUSY")
     expect_closed(s2)
-    s1.sendall(pack(TYPE_HELLO, hello_payload("tok")))
+    s2.close()
+    s1.sendall(pack(TYPE_HELLO, hello_payload("aaaa0001")))
     expect_error(s1, "BAD_STATE")
     expect_closed(s1)
     s1.close()
     ok = False
     for _ in range(30):
-        s3 = connect(gateway)
-        s3.sendall(pack(TYPE_HELLO, hello_payload("tok")))
+        s3 = connect_sid(manager, "aaaa0001")
+        s3.sendall(pack(TYPE_HELLO, hello_payload("aaaa0001")))
         t, _ = read_frame(s3)
         s3.close()
         if t == TYPE_HELLO:
@@ -166,17 +183,18 @@ def test_handshake_errors_and_busy(manager, gateway):
             break
         time.sleep(0.02)
     assert ok
-    s4 = hello(gateway)
+    s4 = hello(manager, "aaaa0001")
     s4.sendall(pack(0x7A))
     expect_error(s4, "UNKNOWN_TYPE")
     s4.sendall(pack(TYPE_GET_IMU))
     expect_error(s4, "NO_FRAME")
     s4.close()
+    buf.close()
 
 
 def test_api_roundtrip_and_protocol_errors(manager, gateway):
-    buf, path = _setup(manager, token="tok", sid="bbbb0002")
-    s = hello(gateway)
+    buf, path = _setup(manager, sid="bbbb0002")
+    s = hello(manager, "bbbb0002")
     s.sendall(pack(TYPE_GET_FB))
     expect_error(s, "NO_FRAME")
     ext = StateBuffer.open(path)
@@ -219,7 +237,7 @@ def test_api_roundtrip_and_protocol_errors(manager, gateway):
         pack(TYPE_FB),
         pack(TYPE_CAM_INIT_OK),
     ):
-        s = hello(gateway)
+        s = hello(manager, "bbbb0002")
         s.sendall(payload)
         expect_error(s, "BAD_LEN" if payload[:1] == b"\x10" else "BAD_STATE")
         expect_closed(s)
@@ -229,9 +247,9 @@ def test_api_roundtrip_and_protocol_errors(manager, gateway):
 
 
 def test_cam_init_and_fb_header(manager, gateway):
-    buf, path = _setup(manager, token="tok", sid="cccc0004")
+    buf, path = _setup(manager, sid="cccc0004")
     ext = StateBuffer.open(path)
-    s = hello(gateway)
+    s = hello(manager, "cccc0004")
     jpg0 = make_jpeg(64, 36)
     ext.fb.write(FrameMeta(epoch=0, seq=1, capture_ns=5, width=64, height=36,
                            format=FMT_JPEG, valid=1, mode=0, quality=80), jpg0)
@@ -272,9 +290,9 @@ def test_cam_init_and_fb_header(manager, gateway):
 
 
 def test_put_proc_validation_and_latest_wins(manager, gateway):
-    buf, path = _setup(manager, token="tok", sid="dddd0005")
+    buf, path = _setup(manager, sid="dddd0005")
     ext = StateBuffer.open(path)
-    s = hello(gateway)
+    s = hello(manager, "dddd0005")
     color = make_jpeg(64, 36)
     s.sendall(pack(TYPE_PUT_PROC, proc_payload(
         color, width=64, height=36, seq=77, quality=81, capture_ns=111)))

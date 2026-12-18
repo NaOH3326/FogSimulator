@@ -5,6 +5,7 @@
 #include "../c_api.h"
 #include "../../sim_api/sim_api.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -45,9 +46,13 @@ static err_code_t map_sim_error(int32_t rc) {
 static err_code_t open_sim(const c_api_sim_config_t *cfg, void **out_ctx) {
     if (!cfg || !out_ctx) return ERR_INVALID_PARAM;
     *out_ctx = NULL;
-    if (!cfg->host || !cfg->token) return ERR_INVALID_PARAM;
+    const char *sock = cfg->socket_path;
+    if (!sock || !*sock) sock = getenv("FOGSIM_API_SOCK");
+    const char *session = cfg->session;
+    if (!session || !*session) session = getenv("FOGSIM_SESSION");
+    if (!sock || !*sock) return ERR_INVALID_PARAM;
     sim_api_ctx_t *ctx = NULL;
-    int32_t rc = sim_api_open(cfg->host, cfg->port, cfg->token, cfg->timeout_s, &ctx);
+    int32_t rc = sim_api_open(sock, session, cfg->timeout_s, &ctx);
     if (rc != SIM_API_OK) return map_sim_error(rc);
     *out_ctx = ctx;
     return ERR_OK;

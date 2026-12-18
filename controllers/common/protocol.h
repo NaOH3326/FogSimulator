@@ -30,7 +30,7 @@ constexpr uint8_t kFmtJpeg = 1;
 
 struct ErrorCode {
   static constexpr int kBase = -1000;
-  static constexpr int kBadToken = -1001;
+  static constexpr int kBadSession = -1001;
   static constexpr int kBadVersion = -1002;
   static constexpr int kNotReady = -1003;
   static constexpr int kBusy = -1004;

@@ -4,10 +4,9 @@
 #include <stdint.h>
 
 typedef struct {
-    const char *host;    /**< @brief 模拟器服务地址 */
-    uint16_t port;       /**< @brief 模拟器服务端口 */
-    const char *token;   /**< @brief 会话 token */
-    int32_t timeout_s;   /**< @brief 通信超时，单位秒 */
+    const char *socket_path; /**< @brief Unix socket 路径；为空时读取 FOGSIM_API_SOCK */
+    const char *session;     /**< @brief 会话标记；为空时读取 FOGSIM_SESSION */
+    int32_t timeout_s;       /**< @brief 通信超时，单位秒 */
 } c_api_sim_config_t;
 
 typedef struct {

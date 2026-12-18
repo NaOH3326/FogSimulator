@@ -1,6 +1,6 @@
 # FogSim v2
 
-FogSim 是一个基于 Webots 的智能车仿真平台。在浏览器里可以创建会话、查看自由相机与车载相机画面，下位机通过 TCP API 读取相机 JPEG 和 IMU、控制小车，也可以回传自己的调试图像。环境与传感器扰动通过 envconfig 配置，默认是理想世界。平台支持 AMD/Intel 核显硬件渲染，没有可用 GPU 时会自动回退软件渲染。
+FogSim 是一个基于 Webots 的智能车仿真平台。在浏览器里可以创建会话、查看自由相机与车载相机画面，用户程序通过会话内部 Unix socket 读取相机 JPEG 和 IMU、控制小车，也可以回传自己的调试图像。环境与传感器扰动通过 envconfig 配置，默认是理想世界。平台支持 AMD/Intel 核显硬件渲染，没有可用 GPU 时会自动回退软件渲染。
 
 > designed by 钠的水溶液
 
@@ -18,12 +18,12 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 FOGSIM_RENDERER=software docker compose up -d
 ```
 
-浏览器打开 `http://localhost:8000`，下位机 API 地址是 `<host>:31000`。如果宿主机端口被占用，可以用 `FOGSIM_WEB_PORT`、`FOGSIM_API_HOST_PORT` 改映射端口。登录密码来自 `compose.yaml` 里的 `FOGSIM_PASSWORD`，默认是 `team-password`。
+浏览器打开 `http://localhost:8000`，如果宿主机端口被占用，可以用 `FOGSIM_WEB_PORT` 改映射端口。外部 TCP 31000 接口已移除，程序通过当前会话的 Unix socket `/dev/shm/fogsim/<sid>/api.sock` 自动连接。登录密码来自 `compose.yaml` 里的 `FOGSIM_PASSWORD`，默认是 `team-password`。
 
 登录之后的大致流程：
 
-1. 在首页选择 World（例如 `national2025`）、Vehicle（`demo_car`），按需选择 Envconfig，不选就是理想环境。填好 Token 后点击 Start。
-2. 等会话状态变成 `running`，会话页会显示 API 地址、Token、所用环境、渲染器和日志入口。
+1. 在首页选择 World（例如 `national2025`）、Vehicle（`demo_car`），按需选择 Envconfig，不选就是理想环境。会话标识自动生成，不需要填写 Token，直接点击 Start。
+2. 等会话状态变成 `running`，会话页会显示会话标识、所用环境、渲染器和日志入口。
 3. 会话页的三个视图上下排列：Free View 是自由相机，左键环绕、右键平移、滚轮缩放，不受雾影响；Camera View 是车载相机画面，与 `GET_FB` 返回的 JPEG 同源；Algo View 显示下位机通过 `PUT_PROC` 推回的处理结果，没有数据或超时的时候显示 NO SIGNAL。
 4. 页面按钮可以暂停、恢复、复位和停止会话。会话列表里可以删除已结束的记录；运行中的会话可以先 Stop & Delete，也可以用 Clear finished 清理全部已结束会话。
 
@@ -34,7 +34,7 @@ FOGSIM_RENDERER=software docker compose up -d
 - `/worlds`：管理 World，可以上传已有文件、用底图或简单形状生成新 World，也可以直接切换天空背景。页面里的“生成路线”面板可以在赛道图上点击路径点，自动生成一条闭合路线，并下载可供 C 控制程序直接包含的路线头文件。
 - `/vehicles`：管理 Vehicle，可以上传 JSON，或者通过表单生成并调整车辆参数。
 - `/envconfigs`：管理环境与传感器扰动配置，带可视化编辑器和 JSON 预览。
-- `/s/<token>`：单个会话的实时画面、控制按钮和日志下载。
+- `/s/<sid>`：单个会话的实时画面、控制按钮和日志下载。
 
 页面上的生成和上传面板默认收起，点击按钮展开。
 
@@ -54,13 +54,15 @@ FOGSIM_RENDERER=software docker compose up -d
 
 ```bash
 # 独立跑圈示例（先在网页里创建 national2025 + demo_car 会话）
+# 程序使用 FOGSIM_API_SOCK / FOGSIM_SESSION 自动连接当前会话
 make -C user/api/sim_api all
-python3 user/examples/py/lap_demo.py <host> 31000 <token>
+docker compose exec -it fogsim bash
+python3 user/examples/py/lap_demo.py
 gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM \
     -Iuser/api/c_api -Iuser/api/sim_api \
     user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
     user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
-./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
+FOGSIM_API_SOCK=/dev/shm/fogsim/<sid>/api.sock ./lap_demo --speed 2.0 --timeout 45
 
 # 重新构建镜像
 docker compose up -d --build

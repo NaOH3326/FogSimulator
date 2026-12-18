@@ -12,7 +12,6 @@ from tests.util import SpawnRecorder
 
 def test_portal_smoke(data_dir, shm_root, monkeypatch):
     monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
-    monkeypatch.setenv("FOGSIM_API_PORT", "0")
     monkeypatch.setenv("FOGSIM_SHM_DIR", str(shm_root))
     monkeypatch.setenv("FOGSIM_ALGO_TIMEOUT_MS", "1000")
     app = create_app(data_dir=str(data_dir))
@@ -107,55 +106,52 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         mgr = app.state.manager
         mgr._spawn = SpawnRecorder(pid=777001)
         r = client.post("/sessions/new", data={
-            "token": "smoke", "world": "demo", "vehicle": "demo_car",
-            "envconfig": "foggy"})
-        assert r.status_code == 303 and r.headers["location"] == "/s/smoke"
-        row = mgr.get_active_by_token("smoke")
+            "world": "demo", "vehicle": "demo_car", "envconfig": "foggy"})
+        assert r.status_code == 303
+        sid = r.headers["location"].removeprefix("/s/")
+        row = mgr.get_by_sid(sid)
         assert row is not None and row["status"] == "starting"
         assert row["envconfig"] == "foggy"
-        snap = json.loads((mgr.session_dir(row["id"]) / "envconfig.json").read_text())
+        snap = json.loads((mgr.session_dir(sid) / "envconfig.json").read_text())
         assert snap["fog"]["enabled"] is True and snap["fog"]["visibility_m"] == 3.0
         assert snap["camera"]["noise_gaussian_sigma"] == 5.0
         assert snap["imu"]["extra_accel_noise"] == 0.2
-        r = client.get("/s/smoke")
-        assert r.status_code == 200 and "smoke" in r.text and "Free View" in r.text
-        assert "/s/smoke/cam.mjpg" in r.text and "/s/smoke/free.mjpg" in r.text
-        assert "/s/smoke/user.mjpg" in r.text and "NO SIGNAL" in r.text
+        r = client.get(f"/s/{sid}")
+        assert r.status_code == 200 and sid in r.text and "Free View" in r.text
+        assert f"/s/{sid}/cam.mjpg" in r.text and f"/s/{sid}/free.mjpg" in r.text
+        assert f"/s/{sid}/user.mjpg" in r.text and "NO SIGNAL" in r.text
         assert "下位机回传" in r.text
-        r = client.get("/s/smoke/status")
+        r = client.get(f"/s/{sid}/status")
         assert r.status_code == 200 and "starting" in r.text
-        r = client.get("/s/smoke/session.json")
+        r = client.get(f"/s/{sid}/session.json")
         assert r.status_code == 200
         info = r.json()
-        assert info["host"] == "testserver" and info["api_port"] > 0
-        assert info["token"] == "smoke" and info["world"] == "demo"
+        assert info["sid"] == sid and info["world"] == "demo"
         assert info["envconfig"] == "foggy"
-        st = client.get("/s/smoke/user/state")
+        assert info["api_sock"] == mgr.api_socket_path(sid)
+        st = client.get(f"/s/{sid}/user/state")
         assert st.status_code == 200
         js = st.json()
         assert js["has_signal"] is False and js["connected"] is False
         assert js["timeout_ms"] == 1000
-        assert client.get("/s/smoke/logs/worker.log").status_code == 200
-        assert client.get("/s/smoke/logs/events.log").status_code == 200
-        assert client.get("/s/smoke/logs/../secret").status_code == 404
+        assert client.get(f"/s/{sid}/logs/worker.log").status_code == 200
+        assert client.get(f"/s/{sid}/logs/events.log").status_code == 200
+        assert client.get(f"/s/{sid}/logs/../secret").status_code == 404
         r = client.post("/sessions/new", data={
-            "token": "smoke", "world": "demo", "vehicle": "demo_car"})
-        assert r.status_code == 303 and r.headers["location"] == "/s/smoke?existing=1"
+            "world": "demo", "vehicle": "demo_car"})
+        assert r.status_code == 303
+        sid_other = r.headers["location"].removeprefix("/s/")
+        assert sid_other != sid
         r = client.post("/sessions/new", data={
-            "token": "..", "world": "demo", "vehicle": "demo_car"})
+            "world": "demo", "vehicle": "demo_car", "envconfig": "missing"})
         assert r.status_code == 400
-        r = client.post("/sessions/new", data={
-            "token": "noenv", "world": "demo", "vehicle": "demo_car",
-            "envconfig": "missing"})
-        assert r.status_code == 400
-        r = client.post("/s/smoke/view", json={"op": "orbit", "dx": 1, "dy": 0})
+        r = client.post(f"/s/{sid}/view", json={"op": "orbit", "dx": 1, "dy": 0})
         assert r.status_code == 409
-        r = client.post("/s/smoke/pause")
+        r = client.post(f"/s/{sid}/pause")
         assert r.status_code == 409
         assert client.get("/s/nope").status_code == 404
 
         # Active session cannot be deleted without explicit stop confirmation.
-        sid = row["id"]
         r = client.post(f"/sessions/{sid}/delete")
         assert r.status_code == 409
         # Finish the fake session, then delete its record + files.
@@ -166,12 +162,14 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         r = client.post(f"/sessions/{sid}/delete")
         assert r.status_code == 303 and r.headers["location"] == "/"
         assert mgr.get_by_sid(sid) is None and not sdir.exists()
-        # Token is reusable immediately after deleting the record.
+        # A new session gets a new auto-generated sid.
         r = client.post("/sessions/new", data={
-            "token": "smoke", "world": "demo", "vehicle": "demo_car"})
+            "world": "demo", "vehicle": "demo_car"})
         assert r.status_code == 303
-        row2 = mgr.get_active_by_token("smoke")
-        assert row2 is not None and row2["id"] != sid
+        sid2 = r.headers["location"].removeprefix("/s/")
+        assert sid2 != sid
+        row2 = mgr.get_by_sid(sid2)
+        assert row2 is not None and row2["status"] == "starting"
         # Stop & Delete active session via route.
         mgr._active_procs[row2["id"]].rc = 0
         r = client.post(f"/sessions/{row2['id']}/delete", data={"stop": "1"})
@@ -179,15 +177,18 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert mgr.get_by_sid(row2["id"]) is None
 
         # Clear-finished removes all stopped/failed records.
+        if sid_other in mgr._active_procs:
+            mgr._active_procs[sid_other].rc = 0
         r = client.post("/sessions/new", data={
-            "token": "old1", "world": "demo", "vehicle": "demo_car"})
+            "world": "demo", "vehicle": "demo_car"})
         assert r.status_code == 303
-        row3 = mgr.get_active_by_token("old1")
-        mgr._update_status(row3["id"], "failed", ("starting",), message="done")
-        mgr._active_procs.pop(row3["id"], None)
+        sid3 = r.headers["location"].removeprefix("/s/")
+        mgr._update_status(sid3, "failed", ("starting",), message="done")
+        mgr._active_procs[sid3] = mgr._active_procs.get(sid3)
+        mgr._active_procs.pop(sid3, None)
         r = client.post("/sessions/clear-finished")
         assert r.status_code == 303
-        assert mgr.get_by_sid(row3["id"]) is None
+        assert mgr.get_by_sid(sid3) is None
 
         # Generators: shape world, image world, vehicle + background switch.
         r = client.post("/worlds/generate", data={

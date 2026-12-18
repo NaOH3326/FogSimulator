@@ -127,12 +127,8 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         manager.seed_samples()
         manager.reconcile()
         manager.start_monitor()
-        port = int(os.environ.get("FOGSIM_API_PORT", "31000"))
-        host = os.environ.get("FOGSIM_API_HOST", "0.0.0.0")
-        gateway = GatewayServer(manager, host=host, port=port)
+        gateway = GatewayServer(manager)
         await gateway.start()
-        if port == 0:
-            manager.api_port = gateway.bound_port
         app.state.gateway = gateway
         app.state.retention_task = asyncio.create_task(retention_loop())
         try:
@@ -155,8 +151,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def base_ctx(request: Request) -> Dict[str, Any]:
-        return {"request": request, "api_host": public_host(request),
-                "api_port": manager.api_port}
+        return {"request": request}
 
     def render_index(request: Request, error: Optional[str] = None, status: int = 200):
         return TEMPLATES.TemplateResponse(
@@ -198,42 +193,38 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if (r := auth.require_login(request)) is not None:
             return r
         form = await request.form()
-        token = str(form.get("token", "")).strip()
         world_name = str(form.get("world", "")).strip()
         vehicle_name = str(form.get("vehicle", "")).strip()
         envconfig_name = str(form.get("envconfig", "")).strip() or None
         try:
-            row, existing = manager.create_session(
-                token, world_name, vehicle_name, envconfig_name)
+            row = manager.create_session(world_name, vehicle_name, envconfig_name)
         except SessionLimitExceeded as exc:
             return render_index(request, str(exc), 409)
         except ValidationError as exc:
             return render_index(request, str(exc), 400)
         except SessionError as exc:
             return render_index(request, str(exc), 500)
-        url = f"/s/{token}" + ("?existing=1" if existing else "")
-        return RedirectResponse(url, status_code=303)
+        return RedirectResponse(f"/s/{row['id']}", status_code=303)
 
-    def session_page_ctx(request: Request, row: Dict[str, Any], existing: bool = False):
-        return {**base_ctx(request), "row": row, "token": row["token"],
-                "existing": existing}
+    def session_page_ctx(request: Request, row: Dict[str, Any]):
+        return {**base_ctx(request), "row": row, "sid": row["id"]}
 
-    @app.get("/s/{token}", response_class=HTMLResponse)
-    async def session_page(request: Request, token: str, existing: int = 0):
+    @app.get("/s/{sid}", response_class=HTMLResponse)
+    async def session_page(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return HTMLResponse("Session not active (404)", status_code=404)
         return TEMPLATES.TemplateResponse(
             request=request, name="session.html",
-            context=session_page_ctx(request, row, existing=bool(existing)))
+            context=session_page_ctx(request, row))
 
-    @app.get("/s/{token}/status", response_class=HTMLResponse)
-    async def session_status(request: Request, token: str):
+    @app.get("/s/{sid}/status", response_class=HTMLResponse)
+    async def session_status(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return HTMLResponse("<div class='status'>not active</div>", status_code=404)
         sim_time_ns = 0
@@ -279,43 +270,43 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                 (f" | error: {msg}" if msg else "") + "</div>")
         return HTMLResponse(frag)
 
-    async def command_route(request: Request, token: str, action: str):
+    async def command_route(request: Request, sid: str, action: str):
         if (r := auth.require_login(request)) is not None:
             return r
         try:
             if action == "stop":
-                await manager.stop_by_token(token)
+                await manager.stop_sid(sid)
                 return RedirectResponse("/", status_code=303)
             if action == "pause":
-                manager.pause_token(token, True)
+                manager.pause_sid(sid, True)
             elif action == "resume":
-                manager.pause_token(token, False)
+                manager.pause_sid(sid, False)
             elif action == "reset":
-                manager.reset_token(token)
+                manager.reset_sid(sid)
                 gw = getattr(app.state, "gateway", None)
                 if gw is not None:
-                    gw.note_session_reset(token)
+                    gw.note_session_reset(sid)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except InvalidSessionState as exc:
             return HTMLResponse(str(exc), status_code=409)
-        return RedirectResponse(f"/s/{token}", status_code=303)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
 
-    @app.post("/s/{token}/pause")
-    async def session_pause(request: Request, token: str):
-        return await command_route(request, token, "pause")
+    @app.post("/s/{sid}/pause")
+    async def session_pause(request: Request, sid: str):
+        return await command_route(request, sid, "pause")
 
-    @app.post("/s/{token}/resume")
-    async def session_resume(request: Request, token: str):
-        return await command_route(request, token, "resume")
+    @app.post("/s/{sid}/resume")
+    async def session_resume(request: Request, sid: str):
+        return await command_route(request, sid, "resume")
 
-    @app.post("/s/{token}/reset")
-    async def session_reset(request: Request, token: str):
-        return await command_route(request, token, "reset")
+    @app.post("/s/{sid}/reset")
+    async def session_reset(request: Request, sid: str):
+        return await command_route(request, sid, "reset")
 
-    @app.post("/s/{token}/stop")
-    async def session_stop(request: Request, token: str):
-        return await command_route(request, token, "stop")
+    @app.post("/s/{sid}/stop")
+    async def session_stop(request: Request, sid: str):
+        return await command_route(request, sid, "stop")
 
     @app.post("/sessions/clear-finished")
     async def sessions_clear_finished(request: Request):
@@ -324,24 +315,21 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         manager.delete_finished()
         return RedirectResponse("/", status_code=303)
 
-    async def _delete_session_row(request: Request, sid: str, token: Optional[str] = None):
+    async def _delete_session_row(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
         form = await request.form()
         stop_active = str(form.get("stop", "")) in ("1", "true", "yes", "on")
         try:
-            if sid:
-                row = manager.get_by_sid(sid)
-                if row is None:
-                    raise SessionNotFound("session not found")
-                if row["status"] in ("starting", "running", "paused", "stopping"):
-                    if not stop_active:
-                        raise InvalidSessionState(
-                            f"session is {row['status']}; confirm stop & delete")
-                    await manager.stop_sid(sid)
-                manager.delete_session(sid)
-            else:
-                await manager.delete_by_token(str(token), stop_active=stop_active)
+            row = manager.get_by_sid(sid)
+            if row is None:
+                raise SessionNotFound("session not found")
+            if row["status"] in ("starting", "running", "paused", "stopping"):
+                if not stop_active:
+                    raise InvalidSessionState(
+                        f"session is {row['status']}; confirm stop & delete")
+                await manager.stop_sid(sid)
+            manager.delete_session(sid)
         except SessionNotFound:
             return HTMLResponse("session not found", status_code=404)
         except InvalidSessionState as exc:
@@ -354,12 +342,12 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def session_delete(request: Request, sid: str):
         return await _delete_session_row(request, sid)
 
-    @app.post("/s/{token}/delete")
-    async def session_delete_by_token(request: Request, token: str):
-        return await _delete_session_row(request, "", token=token)
+    @app.post("/s/{sid}/delete")
+    async def session_delete_by_sid(request: Request, sid: str):
+        return await _delete_session_row(request, sid)
 
-    @app.post("/s/{token}/view")
-    async def session_view(request: Request, token: str):
+    @app.post("/s/{sid}/view")
+    async def session_view(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
         try:
@@ -375,7 +363,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         except Exception:
             return JSONResponse({"ok": False, "error": "bad numbers"}, status_code=400)
         try:
-            manager.view_token(token, str(body.get("op", "")), dx, dy, dz)
+            manager.view_sid(sid, str(body.get("op", "")), dx, dy, dz)
         except SessionNotFound:
             return JSONResponse({"ok": False, "error": "no active session"}, status_code=404)
         except InvalidSessionState as exc:
@@ -384,11 +372,11 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         return JSONResponse({"ok": True})
 
-    @app.get("/s/{token}/session.json")
-    async def session_json(request: Request, token: str):
+    @app.get("/s/{sid}/session.json")
+    async def session_json(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return JSONResponse({"error": "no active session"}, status_code=404)
         info = {}
@@ -399,20 +387,20 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         except Exception:
             info = {}
         return JSONResponse({
-            "host": public_host(request), "api_port": manager.api_port,
-            "token": token, "world": row.get("world"),
+            "sid": sid, "world": row.get("world"),
             "vehicle": row.get("vehicle"), "status": row.get("status"),
             "envconfig": row.get("envconfig"),
+            "api_sock": info.get("api_sock"),
             "renderer": info.get("renderer"),
             "renderer_note": info.get("renderer_note")})
 
-    @app.get("/s/{token}/logs/{name}")
-    async def session_log(request: Request, token: str, name: str):
+    @app.get("/s/{sid}/logs/{name}")
+    async def session_log(request: Request, sid: str, name: str):
         if (r := auth.require_login(request)) is not None:
             return r
         if name not in ("worker.log", "webots.log", "events.log"):
             return HTMLResponse("unknown log", status_code=404)
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return HTMLResponse("no active session", status_code=404)
         path = manager.session_dir(row["id"]) / name
@@ -431,8 +419,8 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             pass
         return 100
 
-    async def mjpeg_generator(request: Request, token: str, slot_name: str):
-        row = manager.get_active_by_token(token)
+    async def mjpeg_generator(request: Request, sid: str, slot_name: str):
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return
         buf = None
@@ -477,9 +465,9 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             yield chunk
             await asyncio.sleep(0.001)
 
-    async def user_mjpeg_generator(request: Request, token: str):
+    async def user_mjpeg_generator(request: Request, sid: str):
         """Passthrough stream of lower-controller PUT_PROC JPEGs (no re-encode)."""
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return
         buf = None
@@ -514,25 +502,25 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             yield chunk
             await asyncio.sleep(0.001)
 
-    @app.get("/s/{token}/user.mjpg")
-    async def user_stream(request: Request, token: str):
+    @app.get("/s/{sid}/user.mjpg")
+    async def user_stream(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
         return StreamingResponse(
-            user_mjpeg_generator(request, token),
+            user_mjpeg_generator(request, sid),
             media_type="multipart/x-mixed-replace; boundary=frame")
 
-    @app.get("/s/{token}/user/state")
-    async def user_state(request: Request, token: str):
+    @app.get("/s/{sid}/user/state")
+    async def user_state(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        row = manager.get_active_by_token(token)
+        row = manager.get_active_by_sid(sid)
         if row is None:
             return JSONResponse({"error": "no active session"}, status_code=404)
         timeout_ms = algo_timeout_ms()
         gw = getattr(app.state, "gateway", None)
         if gw is not None:
-            stats = gw.algo_stats(token, timeout_ms)
+            stats = gw.algo_stats(row["id"], timeout_ms)
         else:
             stats = {"has_signal": False, "connected": False, "age_ms": None,
                      "timeout_ms": timeout_ms, "fps": 0.0}
@@ -557,20 +545,20 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             "mode": mode, "quality": quality,
             "timeout_ms": timeout_ms})
 
-    @app.get("/s/{token}/cam.mjpg")
-    async def cam_stream(request: Request, token: str):
+    @app.get("/s/{sid}/cam.mjpg")
+    async def cam_stream(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
         return StreamingResponse(
-            mjpeg_generator(request, token, "cam"),
+            mjpeg_generator(request, sid, "cam"),
             media_type="multipart/x-mixed-replace; boundary=frame")
 
-    @app.get("/s/{token}/free.mjpg")
-    async def free_stream(request: Request, token: str):
+    @app.get("/s/{sid}/free.mjpg")
+    async def free_stream(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
         return StreamingResponse(
-            mjpeg_generator(request, token, "free"),
+            mjpeg_generator(request, sid, "free"),
             media_type="multipart/x-mixed-replace; boundary=frame")
 
     # -- envconfigs -------------------------------------------------------

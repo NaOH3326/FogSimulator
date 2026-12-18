@@ -17,7 +17,7 @@ import pytest
 from user.api import py_api
 from user.api.py_api import sim_backend
 from portal.sessions import SessionManager
-from tests.util import start_gateway_thread
+from tests.util import start_gateway_thread, wait_for
 
 
 def _webots_available() -> bool:
@@ -47,14 +47,11 @@ def test_full_session_flow(tmp_path, monkeypatch):
     manager.init_db()
     manager.seed_samples()
     manager.reconcile()
-    port, stop_gateway = start_gateway_thread(manager)
-    manager.api_port = port
+    gateway, stop_gateway = start_gateway_thread(manager)
     row = None
     runtimes = []
     try:
-        row, existing = manager.create_session(
-            "itest", "national2025", "demo_car", "foggy_demo")
-        assert not existing
+        row = manager.create_session("national2025", "demo_car", "foggy_demo")
         assert row["envconfig"] == "foggy_demo"
         deadline = time.time() + 60
         while time.time() < deadline:
@@ -65,7 +62,9 @@ def test_full_session_flow(tmp_path, monkeypatch):
             time.sleep(0.5)
         assert row["status"] == "running", row.get("message")
 
-        cfg = py_api.CApiSimConfig(host="127.0.0.1", port=port, token="itest")
+        sock_path = manager.api_socket_path(row["id"])
+        assert wait_for(lambda: os.path.exists(sock_path), 5.0)
+        cfg = py_api.CApiSimConfig(socket_path=sock_path, session=row["id"])
         motor_p, motor_r, motor_h = py_api.CApiMotorParam(config=cfg), py_api.CApiMotorRuntime(), py_api.CApiMotorHandle()
         servo_p, servo_r, servo_h = py_api.CApiServoParam(config=cfg), py_api.CApiServoRuntime(), py_api.CApiServoHandle()
         imu_p, imu_r, imu_h = py_api.CApiImuParam(config=cfg), py_api.CApiImuRuntime(), py_api.CApiImuHandle()
@@ -129,14 +128,14 @@ def test_full_session_flow(tmp_path, monkeypatch):
         seq_before = fb_r.seq
         assert py_api.c_api_get_fb(fb_h) == py_api.ERR_OK
         assert fb_r.seq >= seq_before
-        manager.reset_token("itest")
+        manager.reset_sid(row["id"])
         time.sleep(0.5)
         assert buf.user.read().meta.valid == 0
-        manager.pause_token("itest", True)
+        manager.pause_sid(row["id"], True)
         time.sleep(0.5)
         manager.monitor_once()
         assert manager.get_by_sid(row["id"])["status"] in ("paused", "running")
-        manager.pause_token("itest", False)
+        manager.pause_sid(row["id"], False)
         time.sleep(0.3)
     finally:
         for rt in runtimes:

@@ -43,7 +43,7 @@
  *       user/examples/c/lap_demo.c user/api/c_api/sim/c_api_sim.c \
  *       user/api/sim_api/sim_api.c -pthread -o lap_demo -lm
  * Run:
- *   ./lap_demo <host> <port> <token> [--speed 2.0] [--lateral-accel 12.0]
+ *   ./lap_demo [socket_path] [session] [--speed 2.0] [--lateral-accel 12.0]
  *              [--max-servo 45] [--timeout 60] [--local] [--debug]
  *              [--no-proc] [--proc-every N]
  */
@@ -1782,9 +1782,10 @@ static void build_proc_overlay(const uint8_t* gray, int gw, int gh,
 
 static void usage(const char* prog) {
   fprintf(stderr,
-          "usage: %s <host> <port> <token> [--speed MPS] [--lateral-accel MPS2]\n"
+          "usage: %s [socket_path] [session] [--speed MPS] [--lateral-accel MPS2]\n"
           "          [--max-servo DEG] [--timeout SEC] [--local] [--debug]\n"
           "          [--no-proc] [--proc-every N]\n"
+          "  socket_path/session default to FOGSIM_API_SOCK/FOGSIM_SESSION\n"
           "  default: full national2025 route (both roundabouts as full 360\n"
           "           self-intersecting rings, bottom-middle X loop) + LQR +\n"
           "           camera/obstacle adaptation\n"
@@ -1792,13 +1793,15 @@ static void usage(const char* prog) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 4) { usage(argv[0]); return 2; }
-  const char* host = argv[1];
-  int port = atoi(argv[2]);
-  const char* token = argv[3];
+  const char* sock = getenv("FOGSIM_API_SOCK");
+  const char* session = getenv("FOGSIM_SESSION");
+  int argi = 1;
+  if (argi < argc && argv[argi][0] != '-') sock = argv[argi++];
+  if (argi < argc && argv[argi][0] != '-') session = argv[argi++];
+  if (!sock || !*sock) { usage(argv[0]); return 2; }
   double speed = 2.0, a_lat = 12.0, max_servo = 45.0, timeout = 60.0;
   int debug = 0, use_route = 1, proc_enabled = 1, proc_every = 1;
-  for (int i = 4; i < argc; ++i) {
+  for (int i = argi; i < argc; ++i) {
     if (!strcmp(argv[i], "--speed") && i + 1 < argc) speed = atof(argv[++i]);
     else if (!strcmp(argv[i], "--lateral-accel") && i + 1 < argc) a_lat = atof(argv[++i]);
     else if (!strcmp(argv[i], "--max-servo") && i + 1 < argc) max_servo = atof(argv[++i]);
@@ -1813,9 +1816,9 @@ int main(int argc, char** argv) {
   signal(SIGINT, on_sig);
   signal(SIGTERM, on_sig);
   c_api_sim_config_t sim_cfg;
-  sim_cfg.host = host;
-  sim_cfg.port = (uint16_t)port;
-  sim_cfg.token = token;
+  memset(&sim_cfg, 0, sizeof(sim_cfg));
+  sim_cfg.socket_path = sock;
+  sim_cfg.session = session;
   sim_cfg.timeout_s = 2;
   c_api_motor_param_t motor_p = {&sim_cfg};
   c_api_motor_runtime_t motor_r;

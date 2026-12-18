@@ -11,7 +11,7 @@ Ackermann steering).  Run the session with envconfig `foggy_demo` to test the
 camera fog/noise/blur/IMU disturbances.
 
 Usage:
-  python3 user/examples/py/lap_demo.py <host> <port> <token> [options]
+  python3 user/examples/py/lap_demo.py [socket_path] [session] [options]
   --speed MPS            cruise speed (default 2.0)
   --lateral-accel MPS2   cornering lateral accel limit (default 12.0; braking preview uses it)
   --max-servo DEG        steering clamp in servo degrees (default 45)
@@ -807,8 +807,8 @@ def _debug_overlay(rgb: np.ndarray, obs: LaneObservation, path_map: PathMap,
     return vis
 
 
-def _make_api(host: str, port: int, token: str):
-    cfg = py_api.CApiSimConfig(host=host, port=port, token=token, timeout_s=2.0)
+def _make_api(socket_path: str, session: str):
+    cfg = py_api.CApiSimConfig(socket_path=socket_path, session=session, timeout_s=2.0)
     return SimpleNamespace(
         config=cfg,
         motor_p=py_api.CApiMotorParam(config=cfg),
@@ -844,10 +844,10 @@ def _init_api(api) -> int:
     return py_api.ERR_OK
 
 
-def connect_with_retry(host: str, port: int, token: str, attempts: int = 60):
+def connect_with_retry(socket_path: str, session: str, attempts: int = 60):
     last_rc = py_api.ERR_OK
     for _ in range(attempts):
-        api = _make_api(host, port, token)
+        api = _make_api(socket_path, session)
         rc = _init_api(api)
         if rc == py_api.ERR_OK:
             return api
@@ -858,11 +858,11 @@ def connect_with_retry(host: str, port: int, token: str, attempts: int = 60):
     raise RuntimeError(f"c_api init not ready after retries: {last_rc}")
 
 
-def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
+def run_demo(socket_path: str, session: str, *, speed: float = 2.0,
              max_servo: float = 45.0, timeout: float = 60.0,
              debug: bool = False, proc: bool = True,
              lateral_accel: float = 12.0, proc_every: int = 1) -> int:
-    api = connect_with_retry(host, port, token)
+    api = connect_with_retry(socket_path, session)
     t0 = time.monotonic()
     last_seq: Optional[int] = None
     odom = Odometry()
@@ -1018,9 +1018,10 @@ def run_demo(host: str, port: int, token: str, *, speed: float = 2.0,
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="FogSim centerline lap demo")
-    parser.add_argument("host")
-    parser.add_argument("port", type=int)
-    parser.add_argument("token")
+    parser.add_argument("socket_path", nargs="?",
+                        default=os.environ.get("FOGSIM_API_SOCK", ""))
+    parser.add_argument("session", nargs="?",
+                        default=os.environ.get("FOGSIM_SESSION", ""))
     parser.add_argument("--speed", type=float, default=2.0,
                         help="cruise speed in m/s (default 2.0)")
     parser.add_argument("--lateral-accel", type=float, default=12.0,
@@ -1035,8 +1036,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="push PUT_PROC every N camera frames (default 1 = ~50 Hz)")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args(argv)
+    if not args.socket_path:
+        parser.error("socket_path or FOGSIM_API_SOCK is required")
     try:
-        return run_demo(args.host, args.port, args.token,
+        return run_demo(args.socket_path, args.session,
                         speed=args.speed, max_servo=args.max_servo,
                         timeout=args.timeout, debug=args.debug,
                         proc=not args.no_proc,

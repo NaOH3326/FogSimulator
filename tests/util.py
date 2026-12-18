@@ -43,16 +43,16 @@ class SpawnRecorder:
         return FakeProc(self.pid)
 
 
-def insert_session(manager: SessionManager, token: str = "tok", sid: str = "aaaa0001",
+def insert_session(manager: SessionManager, sid: str = "aaaa0001",
                    status: str = "running", world: str = "demo",
                    vehicle: str = "demo_car", created_at: Optional[str] = None,
                    pid: Optional[int] = None, pgid: Optional[int] = None) -> Dict[str, Any]:
     now = created_at or utc_now()
     with manager._connect() as conn:
         conn.execute(
-            "INSERT INTO sessions(id, token, world, vehicle, status, pgid, worker_pid, created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (sid, token, world, vehicle, status, pgid if pgid is not None else pid,
+            "INSERT INTO sessions(id, world, vehicle, status, pgid, worker_pid, created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (sid, world, vehicle, status, pgid if pgid is not None else pid,
              pid, now))
     return manager.get_by_sid(sid)
 
@@ -71,9 +71,9 @@ def start_gateway_thread(manager: SessionManager):
     def run():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        gw = GatewayServer(manager, host="127.0.0.1", port=0)
+        gw = GatewayServer(manager)
         loop.run_until_complete(gw.start())
-        holder.update(loop=loop, gw=gw, port=gw.bound_port)
+        holder.update(loop=loop, gw=gw)
         ready.set()
         try:
             loop.run_forever()
@@ -96,7 +96,7 @@ def start_gateway_thread(manager: SessionManager):
         loop.call_soon_threadsafe(loop.stop)
         th.join(timeout=5.0)
 
-    return holder["port"], stop
+    return holder["gw"], stop
 
 
 def wait_for(predicate, timeout: float = 3.0, interval: float = 0.01) -> bool:

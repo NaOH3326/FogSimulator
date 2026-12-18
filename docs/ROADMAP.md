@@ -358,14 +358,14 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 1：会话标识与内部连接
 
-- [ ] 去掉用户 token 输入、数据库 token 字段/索引和相关校验；
-- [ ] 页面和接口统一使用自动生成的 `sid`；
-- [ ] 每 session 建立 Unix socket `/dev/shm/fogsim/<sid>/api.sock`；
-- [ ] GatewayServer 改为 UDS 监听，按 session 管理连接和清理；
-- [ ] `sim_api` 支持 Unix socket，优先读取 `FOGSIM_API_SOCK`；
-- [ ] `c_api` / `py_api` 自动使用环境变量，不再需要 host/port/token；
-- [ ] 移除宿主机 31000 映射、`FOGSIM_API_PORT` 和 frp 配置；
-- [ ] 更新示例、文档和测试。
+- [x] 去掉用户 token 输入、数据库 token 字段/索引和相关校验；
+- [x] 页面和接口统一使用自动生成的 `sid`；
+- [x] 每 session 建立 Unix socket `/dev/shm/fogsim/<sid>/api.sock`；
+- [x] GatewayServer 改为 UDS 监听，按 session 管理连接和清理；
+- [x] `sim_api` 支持 Unix socket，优先读取 `FOGSIM_API_SOCK`；
+- [x] `c_api` / `py_api` 自动使用环境变量，不再需要 host/port/token；
+- [x] 移除宿主机 31000 映射、`FOGSIM_API_PORT` 和 frp 配置；
+- [x] 更新示例、文档和测试。
 
 ### 阶段 2：编译系统
 

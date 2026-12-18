@@ -1,13 +1,13 @@
 # portal/ — Web 门户与下位机网关
 
-portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World / Vehicle / Envconfig 管理、会话管理、三个视频视图，以及 31000 端口的 TCP API 网关。
+portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World / Vehicle / Envconfig 管理、会话管理、三个视频视图，以及每会话独立 Unix socket 的 API 网关。
 
 ## 目录说明
 
 - `app.py`：路由、页面渲染、MJPEG 与回传图像流。
 - `sessions.py`：会话状态、子进程启动与停止、健康检查、数据快照，状态保存在 SQLite。
 - `buffers.py`：读取 `/dev/shm/fogsim/<sid>/state.bin`，取得视频帧、仿真状态和心跳。
-- `gateway.py`：协议 v2 的 TCP 服务，处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
+- `gateway.py`：协议 v2 的 GatewayServer，按会话管理 Unix socket，处理 `GET_FB`、`CAM_INIT`、`PUT_PROC`、控制和 IMU 请求。
 - `worlds.py`、`vehicles.py`、`envconfigs.py`：三类配置的校验、存取和删除。
 - `generators.py`：表单生成 World、Vehicle 和路线，以及路线预览渲染。
 - `static/worldgen.js`、`static/routegen.js`、`static/envconfig.js`：World 画布编辑器、路线编辑器和 Envconfig 可视化编辑器。
@@ -15,7 +15,7 @@ portal 是 FastAPI 应用，负责浏览器里的登录、页面展示、World /
 
 ## 页面怎么用
 
-首页可以新建会话。选择一个 World、一个 Vehicle，可选一个 Envconfig，填一个由字母数字和 `_.-` 组成的 Token 即可启动。启动需要一点时间，软件渲染下通常几秒到几十秒，状态变成 `running` 后就能连接 API 或查看画面。
+首页可以新建会话。选择一个 World、一个 Vehicle，可选一个 Envconfig，直接启动即可，会话标识由服务端自动生成。启动需要一点时间，软件渲染下通常几秒到几十秒，状态变成 `running` 后就能查看画面或连接会话内部 API。
 
 Worlds 页面列出已有 World 的缩略图和基本信息，每一行可以直接切换背景主题，已经有路线的 World 还会显示路线长度、路径点数量和 `route.json` 链接。生成 World 有两种方式：
 
@@ -36,12 +36,12 @@ Envconfigs 页面提供滑条和数字输入框，可以载入已有预设（内
 
 常用路由：
 
-- 登录与页面：`GET/POST /login`、`POST /logout`、`GET /`、`GET /s/<token>`。
-- 会话控制：`POST /sessions/new`、`/s/<token>/pause|resume|reset|stop`、`/sessions/<sid>/delete`、`/s/<token>/delete`、`POST /sessions/clear-finished`。
-- 视图与数据：`/s/<token>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<token>/view`、`/s/<token>/session.json`、`/s/<token>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`。
+- 登录与页面：`GET/POST /login`、`POST /logout`、`GET /`、`GET /s/<sid>`。
+- 会话控制：`POST /sessions/new`、`/s/<sid>/pause|resume|reset|stop`、`/sessions/<sid>/delete`、`/s/<sid>/delete`、`POST /sessions/clear-finished`。
+- 视图与数据：`/s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<sid>/view`、`/s/<sid>/session.json`、`/s/<sid>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`。
 - 配置管理：`/worlds/upload`、`/worlds/generate`、`/worlds/{name}/background`、`/worlds/{name}/delete`；`/worlds/{name}/route`、`/worlds/{name}/route.json`、`/worlds/{name}/route.png`、`/worlds/{name}/route.h`；`/vehicles/upload`、`/vehicles/generate`、`/vehicles/{name}/delete`；`/envconfigs/create`、`/envconfigs/upload`、`/envconfigs/{name}/delete`。
 
-相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_API_PORT`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`。
+相关环境变量：`FOGSIM_PASSWORD`、`MAX_SESSIONS`、`FOGSIM_START_TIMEOUT`、`FOGSIM_MJPEG_QUALITY`、`FOGSIM_ALGO_TIMEOUT_MS`、`FOGSIM_PUBLIC_HOST`、`FOGSIM_SEED_SAMPLES`。
 
 数据都放在 `FOGSIM_DATA_DIR`（默认 `/data`）下：`worlds/<name>/`、`vehicles/<name>.json`、`envconfigs/<name>.json`、`sessions/<sid>/` 和 `fogsim.db`。上传和生成会先写临时目录，校验通过后再原子替换。
 

@@ -4,14 +4,13 @@
 #include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc < 4) {
-        fprintf(stderr, "usage: %s <host> <port> <token>\n", argv[0]);
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <socket_path> [session]\n", argv[0]);
         return 2;
     }
     c_api_sim_config_t cfg;
-    cfg.host = argv[1];
-    cfg.port = (uint16_t)atoi(argv[2]);
-    cfg.token = argv[3];
+    cfg.socket_path = argv[1];
+    cfg.session = argc > 2 ? argv[2] : "";
     cfg.timeout_s = 2;
 
     c_api_motor_param_t motor_p = {&cfg};

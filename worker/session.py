@@ -224,9 +224,11 @@ class WorkerSession:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
+        data.pop("api_port", None)
+        data.pop("token", None)
         data.update({
             "sid": self.sid,
-            "api_port": int(data.get("api_port", os.environ.get("FOGSIM_API_PORT", "31000"))),
+            "api_sock": os.path.join(os.path.dirname(self.state_path), "api.sock"),
             "world": data.get("world", self.world.get("id", "")),
             "vehicle": data.get("vehicle", self.vehicle.get("id", "")),
             "state_path": self.state_path,

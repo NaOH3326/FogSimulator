@@ -3,8 +3,6 @@
 
 #include <errno.h>
 #include <math.h>
-#include <netdb.h>
-#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #define SIM_PROTO_VERSION 2u
@@ -32,9 +31,8 @@
 #define SIM_TYPE_CAM_INIT_OK 0x92u
 
 typedef struct sim_conn {
-    char host[256];
-    char token[65];
-    uint16_t port;
+    char socket_path[256];
+    char session[65];
     int32_t timeout_s;
     int fd;
     int broken;
@@ -190,6 +188,7 @@ static int32_t map_error_payload(const uint8_t* payload, uint32_t len) {
     }
     text[k] = 0;
     if (strcmp(text, "BAD_TOKEN") == 0) return SIM_API_ERR_BAD_TOKEN;
+    if (strcmp(text, "BAD_SESSION") == 0) return SIM_API_ERR_BAD_TOKEN;
     if (strcmp(text, "BAD_VERSION") == 0) return SIM_API_ERR_BAD_VERSION;
     if (strcmp(text, "NOT_READY") == 0) return SIM_API_ERR_NOT_READY;
     if (strcmp(text, "BUSY") == 0) return SIM_API_ERR_BUSY;
@@ -210,44 +209,37 @@ static void set_socket_options(int fd, int32_t timeout_s) {
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
 }
 
-static int connect_tcp(const char* host, uint16_t port) {
-    char portstr[16];
-    snprintf(portstr, sizeof(portstr), "%u", (unsigned)port);
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* res = NULL;
-    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
-    int fd = -1;
-    for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) continue;
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+static int connect_unix(const char* socket_path) {
+    if (!socket_path || !*socket_path) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(socket_path) >= sizeof(addr.sun_path)) return -1;
+    strcpy(addr.sun_path, socket_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
         close(fd);
-        fd = -1;
+        return -1;
     }
-    freeaddrinfo(res);
     return fd;
 }
 
 static int32_t connect_new_conn(sim_conn_t* conn) {
-    int fd = connect_tcp(conn->host, conn->port);
+    int fd = connect_unix(conn->socket_path);
     if (fd < 0) return SIM_API_ERR_CONNECT;
     set_socket_options(fd, conn->timeout_s);
     conn->fd = fd;
     conn->broken = 0;
-    size_t tok_len = strlen(conn->token);
+    size_t sess_len = strlen(conn->session);
+    if (sess_len > 64) sess_len = 64;
     uint8_t hello[2 + 64];
     hello[0] = (uint8_t)SIM_PROTO_VERSION;
-    hello[1] = (uint8_t)tok_len;
-    memcpy(hello + 2, conn->token, tok_len);
-    int32_t rc = send_frame(fd, SIM_TYPE_HELLO, hello, (uint32_t)(2u + tok_len));
+    hello[1] = (uint8_t)sess_len;
+    if (sess_len) memcpy(hello + 2, conn->session, sess_len);
+    int32_t rc = send_frame(fd, SIM_TYPE_HELLO, hello, (uint32_t)(2u + sess_len));
     if (rc != SIM_API_OK) goto fail;
     uint8_t type = 0;
     uint8_t* payload = NULL;
@@ -273,26 +265,28 @@ fail:
     return rc;
 }
 
-int32_t sim_api_open(const char* host, uint16_t port, const char* token,
+int32_t sim_api_open(const char* socket_path, const char* session,
                      int32_t timeout_s, sim_api_ctx_t** out_ctx) {
     if (!out_ctx) return SIM_API_ERR_NULL_PTR;
     *out_ctx = NULL;
-    if (!host || !token) return SIM_API_ERR_NULL_PTR;
-    size_t host_len = strlen(host);
-    size_t tok_len = strlen(token);
-    if (host_len == 0 || host_len >= sizeof(((sim_conn_t*)0)->host)) {
+    if (!socket_path || !*socket_path) socket_path = getenv("FOGSIM_API_SOCK");
+    if (!session || !*session) session = getenv("FOGSIM_SESSION");
+    if (!socket_path || !*socket_path) return SIM_API_ERR_INVALID_PARAM;
+    if (!session) session = "";
+    size_t sock_len = strlen(socket_path);
+    size_t sess_len = strlen(session);
+    if (sock_len == 0 || sock_len >= sizeof(((sim_conn_t*)0)->socket_path)) {
         return SIM_API_ERR_INVALID_PARAM;
     }
-    if (tok_len < 1 || tok_len > 64) return SIM_API_ERR_BAD_TOKEN;
-    if (port == 0) return SIM_API_ERR_INVALID_PARAM;
+    if (sess_len > 64) return SIM_API_ERR_BAD_TOKEN;
     if (timeout_s <= 0) timeout_s = 2;
     if (timeout_s > 60) timeout_s = 60;
 
     pthread_mutex_lock(&g_registry_lock);
     sim_conn_t* conn = g_conns;
     while (conn) {
-        if (conn->port == port && strcmp(conn->host, host) == 0 &&
-            strcmp(conn->token, token) == 0) {
+        if (strcmp(conn->socket_path, socket_path) == 0 &&
+            strcmp(conn->session, session) == 0) {
             conn->refcount++;
             pthread_mutex_unlock(&g_registry_lock);
             sim_api_ctx_t* ctx = (sim_api_ctx_t*)calloc(1, sizeof(*ctx));
@@ -314,9 +308,8 @@ int32_t sim_api_open(const char* host, uint16_t port, const char* token,
         pthread_mutex_unlock(&g_registry_lock);
         return SIM_API_ERR_NO_MEMORY;
     }
-    memcpy(conn->host, host, host_len + 1);
-    memcpy(conn->token, token, tok_len + 1);
-    conn->port = port;
+    memcpy(conn->socket_path, socket_path, sock_len + 1);
+    memcpy(conn->session, session, sess_len + 1);
     conn->timeout_s = timeout_s;
     conn->fd = -1;
     conn->refcount = 1;

@@ -1,22 +1,23 @@
-"""Fixed-port asyncio TCP gateway (DESIGN §5, §8.5, protocol v2).
+"""Per-session asyncio Unix-socket gateway (protocol v2).
 
-One connection per token; HELLO(token) handshake; JPEG-only GET_FB; CAM_INIT
-output configuration; optional PUT_PROC debug image return channel; ERROR text
-frames. Reads/writes only the session state buffer (via portal BufferPool).
+Each active session gets ``/dev/shm/fogsim/<sid>/api.sock``. One connection per
+session; HELLO carries an optional session marker that must match the sid when
+provided; JPEG-only GET_FB; CAM_INIT output configuration; optional PUT_PROC
+debug image return channel; ERROR text frames. Reads/writes only the session
+state buffer (via portal BufferPool).
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-import socket
+import os
 import struct
 import time
 from typing import Dict, List, Optional, Set, Tuple
 
 from . import buffers
 from .sessions import SessionManager
-from .validation import TOKEN_RE
 from worker.state import (
     FMT_JPEG, MODE_COLOR, MODE_GRAY, USER_CAPACITY, FrameMeta, StateBuffer,
     validate_cam_config,
@@ -106,48 +107,45 @@ def jpeg_dimensions(data: bytes) -> Optional[Tuple[int, int, int]]:
     return None
 
 
-def _configure_socket(writer: asyncio.StreamWriter) -> None:
-    sock = writer.get_extra_info("socket")
-    if sock is None:
-        return
-    try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    except OSError:
-        pass
-
-
 class GatewayServer:
-    def __init__(self, sessions: SessionManager, host: str = "0.0.0.0", port: int = 31000):
+    """Per-session Unix-socket gateway.
+
+    Each active session gets ``<FOGSIM_SHM_DIR>/<sid>/api.sock``. The socket
+    path itself identifies the session; the HELLO session marker is optional
+    but must match the sid when provided.
+    """
+
+    def __init__(self, sessions: SessionManager):
         self.sessions = sessions
-        self.host = host
-        self.port = int(port)
-        self._server: Optional[asyncio.AbstractServer] = None
+        self._servers: Dict[str, asyncio.AbstractServer] = {}
+        self._paths: Dict[str, str] = {}
         self._clients: Set[asyncio.StreamWriter] = set()
-        self._token_conns: Set[str] = set()
+        self._session_conns: Set[str] = set()
         self._tasks: Set[asyncio.Task] = set()
         self._last_push: Dict[str, float] = {}
         self._push_times: Dict[str, List[float]] = {}
         self._proc_seq: Dict[str, int] = {}
+        self._reconcile_task: Optional[asyncio.Task] = None
+        self._closing = False
 
-    def note_session_reset(self, token: str) -> None:
+    def note_session_reset(self, sid: str) -> None:
         """Reset clears the algo-view signal until a fresh PUT_PROC arrives."""
-        self._last_push.pop(token, None)
-        self._push_times.pop(token, None)
-        self._proc_seq.pop(token, None)
+        self._last_push.pop(sid, None)
+        self._push_times.pop(sid, None)
+        self._proc_seq.pop(sid, None)
 
-    def _prune_pushes(self, token: str, now: float) -> List[float]:
-        times = self._push_times.get(token, [])
+    def _prune_pushes(self, sid: str, now: float) -> List[float]:
+        times = self._push_times.get(sid, [])
         times = [t for t in times if now - t <= 2.0]
-        self._push_times[token] = times
+        self._push_times[sid] = times
         return times
 
-    def algo_stats(self, token: str, timeout_ms: int = 1000) -> Dict[str, object]:
+    def algo_stats(self, sid: str, timeout_ms: int = 1000) -> Dict[str, object]:
         now = time.monotonic()
-        connected = token in self._token_conns
-        last = self._last_push.get(token)
+        connected = sid in self._session_conns
+        last = self._last_push.get(sid)
         age_ms = None if last is None else max(0.0, (now - last) * 1000.0)
-        times = self._prune_pushes(token, now)
+        times = self._prune_pushes(sid, now)
         fps = 0.0
         if len(times) >= 2 and times[-1] > times[0]:
             fps = (len(times) - 1) / (times[-1] - times[0])
@@ -159,27 +157,91 @@ class GatewayServer:
         }
 
     @property
-    def bound_port(self) -> int:
-        if self._server and self._server.sockets:
-            return int(self._server.sockets[0].getsockname()[1])
-        return self.port
+    def socket_paths(self) -> Dict[str, str]:
+        return dict(self._paths)
+
+    async def _reconcile_loop(self, interval: float = 0.05) -> None:
+        try:
+            while not self._closing:
+                await asyncio.sleep(interval)
+                try:
+                    await self._reconcile_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            pass
+
+    async def _reconcile_once(self) -> None:
+        rows = self.sessions.active_sessions()
+        desired = {r["id"] for r in rows if r["status"] in ("starting", "running", "paused")}
+        for sid in list(self._servers):
+            if sid not in desired:
+                await self._drop_session(sid)
+        for sid in desired:
+            if sid not in self._servers:
+                try:
+                    await self._ensure_session(sid)
+                except Exception:
+                    continue
+
+    async def _ensure_session(self, sid: str) -> None:
+        path = buffers.api_socket_for(sid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        server = await asyncio.start_unix_server(
+            lambda r, w, s=sid: self._spawn_client(r, w, s), path=path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        self._servers[sid] = server
+        self._paths[sid] = path
+
+    async def _drop_session(self, sid: str) -> None:
+        server = self._servers.pop(sid, None)
+        path = self._paths.pop(sid, None)
+        if server is not None:
+            server.close()
+            try:
+                await server.wait_closed()
+            except Exception:
+                pass
+        if path:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._spawn_client, self.host, self.port)
+        self._closing = False
+        await self._reconcile_once()
+        self._reconcile_task = asyncio.create_task(self._reconcile_loop())
 
-    def _spawn_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        task = asyncio.create_task(self.handle_connection(reader, writer))
+    def _spawn_client(self, reader: asyncio.StreamReader,
+                      writer: asyncio.StreamWriter, sid: str) -> None:
+        task = asyncio.create_task(self.handle_connection(reader, writer, sid))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
     async def close(self) -> None:
-        if self._server is not None:
-            self._server.close()
+        self._closing = True
+        task = self._reconcile_task
+        self._reconcile_task = None
+        if task is not None:
+            task.cancel()
             try:
-                await self._server.wait_closed()
-            except Exception:
+                await task
+            except (asyncio.CancelledError, Exception):
                 pass
-            self._server = None
+        for sid in list(self._servers):
+            await self._drop_session(sid)
         for w in list(self._clients):
             try:
                 w.close()
@@ -190,30 +252,28 @@ class GatewayServer:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    def _validate_hello(self, payload: bytes) -> tuple[str, str]:
+    def _validate_hello(self, payload: bytes, sid: str) -> tuple[str, str]:
         if len(payload) < 2:
             return "", "BAD_LEN"
         proto_ver = payload[0]
-        token_len = payload[1]
-        if len(payload) != 2 + token_len:
+        marker_len = payload[1]
+        if len(payload) != 2 + marker_len:
             return "", "BAD_LEN"
-        if token_len < 1 or token_len > 64:
-            return "", "BAD_TOKEN"
-        try:
-            token = payload[2:].decode("utf-8")
-        except UnicodeDecodeError:
-            return "", "BAD_TOKEN"
-        if not TOKEN_RE.fullmatch(token):
-            return "", "BAD_TOKEN"
         if proto_ver != PROTO_VERSION:
             return "", "BAD_VERSION"
-        return token, ""
+        if marker_len > 64:
+            return "", "BAD_LEN"
+        try:
+            marker = payload[2:].decode("utf-8")
+        except UnicodeDecodeError:
+            return "", "BAD_SESSION"
+        if marker and marker != sid:
+            return "", "BAD_SESSION"
+        return marker, ""
 
     async def handle_connection(self, reader: asyncio.StreamReader,
-                                writer: asyncio.StreamWriter) -> None:
-        _configure_socket(writer)
+                                writer: asyncio.StreamWriter, sid: str) -> None:
         self._clients.add(writer)
-        token: Optional[str] = None
         buf: Optional[StateBuffer] = None
         try:
             try:
@@ -228,18 +288,18 @@ class GatewayServer:
             if msg_type != TYPE_HELLO:
                 await send_error(writer, "BAD_STATE")
                 return
-            tok, err = self._validate_hello(payload)
+            marker, err = self._validate_hello(payload, sid)
             if err:
                 await send_error(writer, err)
                 return
-            row = self.sessions.get_active_by_token(tok)
+            row = self.sessions.get_by_sid(sid)
             if row is None or row["status"] in ("stopping", "stopped", "failed"):
-                await send_error(writer, "BAD_TOKEN")
+                await send_error(writer, "BAD_SESSION")
                 return
             if row["status"] == "starting":
                 await send_error(writer, "NOT_READY")
                 return
-            if tok in self._token_conns:
+            if sid in self._session_conns:
                 await send_error(writer, "BUSY")
                 return
             try:
@@ -247,9 +307,8 @@ class GatewayServer:
             except Exception:
                 await send_error(writer, "NOT_READY")
                 return
-            self._token_conns.add(tok)
-            self.note_session_reset(tok)
-            token = tok
+            self._session_conns.add(sid)
+            self.note_session_reset(sid)
             await send_frame(writer, TYPE_HELLO, b"")
 
             while True:
@@ -316,7 +375,7 @@ class GatewayServer:
                         int(width), int(height), int(mode), int(quality), 0))
                     continue
                 if msg_type == TYPE_PUT_PROC:
-                    err = self._handle_put_proc(token, buf, payload)
+                    err = self._handle_put_proc(sid, buf, payload)
                     if err:
                         await send_error(writer, err)
                     continue
@@ -332,11 +391,10 @@ class GatewayServer:
             except Exception:
                 pass
         finally:
-            if token is not None:
-                self._token_conns.discard(token)
-                self._last_push.pop(token, None)
-                self._push_times.pop(token, None)
-                self._proc_seq.pop(token, None)
+            self._session_conns.discard(sid)
+            self._last_push.pop(sid, None)
+            self._push_times.pop(sid, None)
+            self._proc_seq.pop(sid, None)
             self._clients.discard(writer)
             try:
                 writer.close()
@@ -368,13 +426,13 @@ class GatewayServer:
             int(m.capture_ns), len(pixels))
         await send_frame(writer, TYPE_FB, header + pixels)
 
-    def _handle_put_proc(self, token: Optional[str], buf: StateBuffer,
+    def _handle_put_proc(self, sid: str, buf: StateBuffer,
                          payload: bytes) -> str:
         """Validate and store an optional lower-controller processed JPEG.
 
         Returns "" on success or an error text to send without closing.
         """
-        if token is None:
+        if not sid:
             return "BAD_STATE"
         if len(payload) < 24:
             return "BAD_IMAGE"
@@ -403,20 +461,20 @@ class GatewayServer:
         if (mode == MODE_GRAY and comps != 1) or (mode == MODE_COLOR and comps != 3):
             return "BAD_IMAGE"
         try:
-            new_seq = self._proc_seq.get(token, 0) + 1
+            new_seq = self._proc_seq.get(sid, 0) + 1
             meta = FrameMeta(
                 epoch=buf.reset_epoch(), seq=new_seq, capture_ns=int(capture_ns),
                 width=int(width), height=int(height), format=FMT_JPEG, valid=1,
                 bytes=len(jpeg), mode=int(mode), quality=int(quality))
             buf.user.write(meta, jpeg)
-            self._proc_seq[token] = new_seq
+            self._proc_seq[sid] = new_seq
         except Exception:
             return "BAD_IMAGE"
         now = time.monotonic()
-        self._last_push[token] = now
-        times = self._prune_pushes(token, now)
+        self._last_push[sid] = now
+        times = self._prune_pushes(sid, now)
         times.append(now)
-        self._push_times[token] = times
+        self._push_times[sid] = times
         return ""
 
     async def _handle_get_imu(self, writer: asyncio.StreamWriter, buf: StateBuffer) -> None:

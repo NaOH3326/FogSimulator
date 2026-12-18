@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -26,9 +27,9 @@ def _jpeg(w=64, h=36, gray=False):
 
 @pytest.fixture
 def gateway(manager):
-    port, stop = start_gateway_thread(manager)
+    gw, stop = start_gateway_thread(manager)
     try:
-        yield port
+        yield gw
     finally:
         stop()
 
@@ -41,16 +42,18 @@ def _close_runtime(runtime):
 
 
 def test_python_c_api_errors_and_compile(manager, gateway, tmp_path):
-    insert_session(manager, token="tok", sid="cccc0004", status="running")
+    insert_session(manager, sid="cccc0004", status="running")
     buf = make_state_buffer(manager, "cccc0004", 128, 72, free_w=8, free_h=6)
     ext = StateBuffer.open(manager.state_path("cccc0004"))
+    sock = manager.api_socket_path("cccc0004")
+    assert wait_for(lambda: os.path.exists(sock), 3.0)
     jpg = _jpeg(64, 36)
     ext.fb.write(FrameMeta(epoch=0, seq=7, capture_ns=555, valid=1,
                            width=64, height=36, format=FMT_JPEG, mode=0,
                            quality=80), jpg)
     ext.write_imu(0, 1, (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), 123)
 
-    cfg = py_api.CApiSimConfig(host="127.0.0.1", port=gateway, token="tok")
+    cfg = py_api.CApiSimConfig(socket_path=sock, session="cccc0004")
     servo_p = py_api.CApiServoParam(config=cfg)
     servo_r = py_api.CApiServoRuntime()
     servo_h = py_api.CApiServoHandle()

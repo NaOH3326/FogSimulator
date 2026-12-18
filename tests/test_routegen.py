@@ -140,7 +140,6 @@ def test_route_header_render_and_compile(tmp_path):
 
 def test_route_portal_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
-    monkeypatch.setenv("FOGSIM_API_PORT", "0")
     monkeypatch.setenv("FOGSIM_SHM_DIR", str(tmp_path / "shm"))
     monkeypatch.setenv("FOGSIM_SEED_SAMPLES", "0")
     data = tmp_path / "data"

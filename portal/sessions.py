@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import buffers, envconfigs
-from .validation import TOKEN_RE, ValidationError
+from .validation import ValidationError
 from .vehicles import validate_vehicle_file
 from .worlds import validate_vehicle_fits_world, validate_world_dir
 from worker.envconfig import ideal_envconfig
@@ -74,7 +74,6 @@ class SessionManager:
         self.sessions_dir = self.data_dir / "sessions"
         self.db_path = self.data_dir / "fogsim.db"
         self.app_root = Path(app_root or Path(__file__).resolve().parents[1])
-        self.api_port = int(os.environ.get("FOGSIM_API_PORT", "31000"))
         self.max_sessions = int(os.environ.get("MAX_SESSIONS", "0") or 0)
         self.start_timeout = float(os.environ.get("FOGSIM_START_TIMEOUT", "120"))
         self.heartbeat_timeout = 5.0
@@ -103,7 +102,6 @@ class SessionManager:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS sessions(
               id TEXT PRIMARY KEY,
-              token TEXT NOT NULL,
               world TEXT,
               vehicle TEXT,
               envconfig TEXT,
@@ -115,12 +113,40 @@ class SessionManager:
               stopped_at TEXT,
               message TEXT
             );
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_active_token ON sessions(token)
-              WHERE status NOT IN ('stopped','failed');
             """)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
             if "envconfig" not in cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN envconfig TEXT")
+            if "token" in cols:
+                self._migrate_token_schema(conn)
+
+    @staticmethod
+    def _migrate_token_schema(conn: sqlite3.Connection) -> None:
+        cols = [c for c in (
+            "id", "world", "vehicle", "envconfig", "status", "pgid",
+            "worker_pid", "created_at", "started_at", "stopped_at", "message",
+        )]
+        old_cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        use_cols = [c for c in cols if c in old_cols]
+        conn.execute("ALTER TABLE sessions RENAME TO sessions_token_old")
+        conn.execute("""
+            CREATE TABLE sessions(
+              id TEXT PRIMARY KEY,
+              world TEXT,
+              vehicle TEXT,
+              envconfig TEXT,
+              status TEXT NOT NULL,
+              pgid INTEGER,
+              worker_pid INTEGER,
+              created_at TEXT,
+              started_at TEXT,
+              stopped_at TEXT,
+              message TEXT
+            )
+        """)
+        names = ",".join(use_cols)
+        conn.execute(f"INSERT INTO sessions({names}) SELECT {names} FROM sessions_token_old")
+        conn.execute("DROP TABLE sessions_token_old")
 
     def seed_samples(self) -> None:
         """Startup: copy missing bundled samples from ``samples/``."""
@@ -170,18 +196,11 @@ class SessionManager:
             row = conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
         return dict(row) if row else None
 
-    def get_active_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+    def get_active_by_sid(self, sid: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM sessions WHERE token=? AND status NOT IN ('stopped','failed')",
-                (token,)).fetchone()
-        return dict(row) if row else None
-
-    def get_latest_by_token(self, token: str) -> Optional[Dict[str, Any]]:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM sessions WHERE token=? ORDER BY created_at DESC LIMIT 1",
-                (token,)).fetchone()
+                "SELECT * FROM sessions WHERE id=? AND status NOT IN ('stopped','failed')",
+                (sid,)).fetchone()
         return dict(row) if row else None
 
     def _update_status(self, sid: str, new: str, allowed: Tuple[str, ...],
@@ -209,13 +228,12 @@ class SessionManager:
     def state_path(self, sid: str) -> str:
         return buffers.state_path_for(sid)
 
-    def _check_token(self, token: str) -> None:
-        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
-            raise ValidationError(["token must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    def api_socket_path(self, sid: str) -> str:
+        return buffers.api_socket_for(sid)
 
     def _new_sid(self) -> str:
         for _ in range(50):
-            sid = secrets.token_hex(4)
+            sid = secrets.token_hex(6)
             if not self.session_dir(sid).exists():
                 return sid
         raise SessionError("could not allocate session id")
@@ -246,12 +264,13 @@ class SessionManager:
             raise ValidationError([f"envconfig '{name}' not found"])
         return name, envconfigs.validate_envconfig_file(p)
 
-    def _spawn_worker(self, sid: str, token: str, world_name: str, vehicle_name: str) -> int:
+    def _spawn_worker(self, sid: str, world_name: str, vehicle_name: str) -> int:
         sid_dir = self.session_dir(sid)
         log_path = sid_dir / "worker.log"
         env = os.environ.copy()
         env["FOGSIM_SID"] = sid
-        env["FOGSIM_API_PORT"] = str(self.api_port)
+        env["FOGSIM_SESSION"] = sid
+        env["FOGSIM_API_SOCK"] = self.api_socket_path(sid)
         env.setdefault("WEBOTS_MODE", os.environ.get("WEBOTS_MODE", "realtime"))
         env["PYTHONPATH"] = str(self.app_root) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -274,17 +293,13 @@ class SessionManager:
         self._active_procs[sid] = proc
         return int(proc.pid)
 
-    def create_session(self, token: str, world_name: str, vehicle_name: str,
+    def create_session(self, world_name: str, vehicle_name: str,
                        envconfig_name: Optional[str] = None
-                       ) -> Tuple[Dict[str, Any], bool]:
-        """Create a session or return an existing active one for the same token.
+                       ) -> Dict[str, Any]:
+        """Create a session and spawn its simulation worker.
 
-        Returns (record, existing). Raises ValidationError / SessionLimitExceeded.
+        Raises ValidationError / SessionLimitExceeded / SessionError.
         """
-        self._check_token(token)
-        existing = self.get_active_by_token(token)
-        if existing:
-            return existing, True
         if self.max_sessions > 0:
             active = [s for s in self.active_sessions() if s["status"] in ("starting", "running", "paused")]
             if len(active) >= self.max_sessions:
@@ -308,27 +323,21 @@ class SessionManager:
             (sid_dir / "envconfig.json").write_text(
                 json.dumps(env_snapshot, indent=2), encoding="utf-8")
             (sid_dir / "session.json").write_text(json.dumps({
-                "sid": sid, "api_port": self.api_port, "token": token,
+                "sid": sid,
                 "world": world_name, "vehicle": vehicle_name,
                 "envconfig": env_label,
                 "state_path": self.state_path(sid),
+                "api_sock": self.api_socket_path(sid),
             }, indent=2), encoding="utf-8")
             (sid_dir / "events.log").touch()
             now = utc_now()
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO sessions(id, world, vehicle, envconfig, status, created_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (sid, world_name, vehicle_name, env_label, "starting", now))
             try:
-                with self._connect() as conn:
-                    conn.execute(
-                        "INSERT INTO sessions(id, token, world, vehicle, envconfig, status, created_at) "
-                        "VALUES(?,?,?,?,?,?,?)",
-                        (sid, token, world_name, vehicle_name, env_label, "starting", now))
-            except sqlite3.IntegrityError:
-                shutil.rmtree(sid_dir, ignore_errors=True)
-                existing = self.get_active_by_token(token)
-                if existing:
-                    return existing, True
-                raise SessionConflict("token already active")
-            try:
-                pid = self._spawn_worker(sid, token, world_name, vehicle_name)
+                pid = self._spawn_worker(sid, world_name, vehicle_name)
             except Exception as exc:
                 self._update_status(sid, "failed", ("starting",),
                                     message=f"spawn failed: {exc}", stopped_at=utc_now())
@@ -338,11 +347,11 @@ class SessionManager:
                 conn.execute(
                     "UPDATE sessions SET pgid=?, worker_pid=? WHERE id=?",
                     (pid, pid, sid))
-            return self.get_by_sid(sid), False
+            return self.get_by_sid(sid)
         except ValidationError:
             shutil.rmtree(sid_dir, ignore_errors=True)
             raise
-        except (SessionError, SessionConflict):
+        except SessionError:
             raise
         except Exception:
             shutil.rmtree(sid_dir, ignore_errors=True)
@@ -516,20 +525,14 @@ class SessionManager:
             self._stall_track.pop(sid, None)
         return self.get_by_sid(sid)
 
-    async def stop_by_token(self, token: str) -> Optional[Dict[str, Any]]:
-        row = self.get_active_by_token(token)
+    def _require_active(self, sid: str) -> Dict[str, Any]:
+        row = self.get_active_by_sid(sid)
         if row is None:
-            return None
-        return await self.stop_sid(row["id"])
-
-    def _require_active(self, token: str) -> Dict[str, Any]:
-        row = self.get_active_by_token(token)
-        if row is None:
-            raise SessionNotFound("no active session for token")
+            raise SessionNotFound("no active session")
         return row
 
-    def pause_token(self, token: str, paused: bool) -> Dict[str, Any]:
-        row = self._require_active(token)
+    def pause_sid(self, sid: str, paused: bool) -> Dict[str, Any]:
+        row = self._require_active(sid)
         if row["status"] not in ("running", "paused"):
             raise InvalidSessionState(f"session is {row['status']}")
         buf = self._open_buffer(row["id"])
@@ -538,8 +541,8 @@ class SessionManager:
         buffers.apply_pause(buf, paused)
         return row
 
-    def reset_token(self, token: str) -> Dict[str, Any]:
-        row = self._require_active(token)
+    def reset_sid(self, sid: str) -> Dict[str, Any]:
+        row = self._require_active(sid)
         if row["status"] not in ("running", "paused"):
             raise InvalidSessionState(f"session is {row['status']}")
         buf = self._open_buffer(row["id"])
@@ -548,9 +551,9 @@ class SessionManager:
         buffers.apply_reset(buf)
         return row
 
-    def view_token(self, token: str, op: str, dx: float = 0.0, dy: float = 0.0,
-                   dz: float = 0.0) -> Dict[str, Any]:
-        row = self._require_active(token)
+    def view_sid(self, sid: str, op: str, dx: float = 0.0, dy: float = 0.0,
+                 dz: float = 0.0) -> Dict[str, Any]:
+        row = self._require_active(sid)
         if row["status"] not in ("running", "paused"):
             raise InvalidSessionState(f"session is {row['status']}")
         buf = self._open_buffer(row["id"])
@@ -559,9 +562,9 @@ class SessionManager:
         buffers.apply_view(buf, op, dx, dy, dz)
         return row
 
-    def set_input(self, token: str, servo: float = None, left: float = None,
+    def set_input(self, sid: str, servo: float = None, left: float = None,
                   right: float = None) -> bool:
-        row = self._require_active(token)
+        row = self._require_active(sid)
         if row["status"] not in ("running", "paused"):
             raise InvalidSessionState(f"session is {row['status']}")
         buf = self._open_buffer(row["id"])
@@ -649,8 +652,7 @@ class SessionManager:
     def delete_session(self, sid: str) -> bool:
         """Delete one stopped/failed session record and its files.
 
-        Active sessions must be stopped first; the stored token becomes free for
-        reuse as soon as the DB row is gone.
+        Active sessions must be stopped first.
         """
         if not isinstance(sid, str) or not sid or "/" in sid or "\\" in sid or sid in (".", ".."):
             raise SessionNotFound("session not found")
@@ -681,8 +683,8 @@ class SessionManager:
                 "DELETE FROM sessions WHERE id=? AND status IN ('stopped','failed')", (sid,))
             return cur.rowcount > 0
 
-    async def delete_by_token(self, token: str, stop_active: bool = False) -> bool:
-        row = self.get_active_by_token(token) or self.get_latest_by_token(token)
+    async def delete_by_sid(self, sid: str, stop_active: bool = False) -> bool:
+        row = self.get_by_sid(sid)
         if row is None:
             raise SessionNotFound("session not found")
         if row["status"] in ACTIVE_STATUSES:

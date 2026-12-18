@@ -6,9 +6,8 @@ from typing import Optional
 
 @dataclass
 class CApiSimConfig:
-    host: str = "127.0.0.1"
-    port: int = 31000
-    token: str = ""
+    socket_path: str = ""
+    session: str = ""
     timeout_s: float = 2.0
 
 

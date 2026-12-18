@@ -87,7 +87,7 @@ def get_lib():
             f"sim_api library not found: {path}; run `make -C user/api/sim_api`")
     lib = ctypes.CDLL(str(path))
     lib.sim_api_open.argtypes = [
-        ctypes.c_char_p, ctypes.c_uint16, ctypes.c_char_p,
+        ctypes.c_char_p, ctypes.c_char_p,
         ctypes.c_int32, ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.sim_api_open.restype = ctypes.c_int32
@@ -151,11 +151,14 @@ def map_sim_error(rc: int) -> int:
     return table.get(int(rc), errors.ERR_FAILED)
 
 
-def sim_open(host: str, port: int, token: str, timeout_s: float = 2.0) -> Tuple[int, ctypes.c_void_p]:
+def sim_open(socket_path: str = "", session: str = "",
+             timeout_s: float = 2.0) -> Tuple[int, ctypes.c_void_p]:
     ctx = ctypes.c_void_p()
     lib = get_lib()
+    sock = socket_path or os.environ.get("FOGSIM_API_SOCK", "")
+    sess = session or os.environ.get("FOGSIM_SESSION", "")
     rc = lib.sim_api_open(
-        host.encode("utf-8"), ctypes.c_uint16(port), token.encode("utf-8"),
+        sock.encode("utf-8"), sess.encode("utf-8"),
         ctypes.c_int32(int(round(timeout_s))), ctypes.byref(ctx))
     return int(rc), ctx
 
@@ -245,7 +248,7 @@ def _make_ctx(param, runtime, handle):
     cfg = getattr(param, "config", None)
     if cfg is None:
         return None, errors.ERR_INVALID_PARAM
-    rc, ctx = sim_open(cfg.host, cfg.port, cfg.token, cfg.timeout_s)
+    rc, ctx = sim_open(cfg.socket_path, cfg.session, cfg.timeout_s)
     if rc != SIM_API_OK:
         return None, map_sim_error(rc)
     return ctx, errors.ERR_OK

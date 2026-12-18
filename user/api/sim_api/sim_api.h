@@ -63,7 +63,7 @@ enum {
     SIM_API_ERR_IMU = -2011
 };
 
-int32_t sim_api_open(const char* host, uint16_t port, const char* token,
+int32_t sim_api_open(const char* socket_path, const char* session,
                      int32_t timeout_s, sim_api_ctx_t** out_ctx);
 int32_t sim_api_close(sim_api_ctx_t* ctx);
 int32_t sim_api_set_motorspeed(sim_api_ctx_t* ctx, float left_mps, float right_mps);

@@ -23,6 +23,10 @@ def state_path_for(sid: str) -> str:
     return os.path.join(shm_root(), sid, "state.bin")
 
 
+def api_socket_for(sid: str) -> str:
+    return os.path.join(shm_root(), sid, "api.sock")
+
+
 class BufferPool:
     """Bounded cache of open mmaps (one writer-coordinated StateBuffer per sid)."""
 

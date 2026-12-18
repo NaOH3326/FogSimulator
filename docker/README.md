@@ -11,10 +11,10 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 # 强制软件渲染
 FOGSIM_RENDERER=software docker compose up -d
 # 修改宿主机端口
-FOGSIM_WEB_PORT=18000 FOGSIM_API_HOST_PORT=31000 docker compose up -d
+FOGSIM_WEB_PORT=18000 docker compose up -d
 ```
 
-容器里的网页服务监听 8000，API 网关监听 31000。compose 给 `/dev/shm` 分配了 4 GB，单个会话的共享内存大约占 24 MB。
+容器里的网页服务监听 8000；下位机 API 不再监听 TCP 端口，而是每个会话一个 Unix socket `/dev/shm/fogsim/<sid>/api.sock`。compose 给 `/dev/shm` 分配了 4 GB，单个会话的共享内存大约占 24 MB。
 
 入口脚本会先把 `data/`、`/home/fogsim`、`/tmp/fogsim` 的属主改成 `FOGSIM_UID:FOGSIM_GID`，然后降权运行服务。如果宿主机用户不是 1000，可以用：
 
@@ -28,8 +28,6 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | --- | --- | --- |
 | `FOGSIM_PASSWORD` | 网页登录密码 | `team-password` |
 | `FOGSIM_WEB_PORT` | 宿主机映射到容器 8000 的端口 | `8000` |
-| `FOGSIM_API_HOST_PORT` | 宿主机映射到容器 31000 的端口 | `31000` |
-| `FOGSIM_API_PORT` | 容器内 API 端口 | `31000` |
 | `FOGSIM_PUBLIC_HOST` | 会话信息里展示的主机名 | 空 |
 | `WEBOTS_MODE` | `realtime` 或 `fast` | `realtime` |
 | `MAX_SESSIONS` | 同时运行的会话上限，0 表示不限 | `0` |
@@ -53,9 +51,9 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 常见情况：
 
 - 客户端收到 `NOT_READY`，说明会话还在启动，重试连接即可。
-- 收到 `BUSY`，说明这个 token 已经有别的连接，断开旧连接再重连。
+- 收到 `BUSY`，说明当前会话已经有别的程序连接，断开旧连接再重连。
 - 收到 `NO_FRAME`，可能是后处理还没产出画面，或者刚调用过 `CAM_INIT`，稍等再取。
 - 页面一直跳回登录，通常是容器重启后旧会话失效，重新登录并新建会话即可。
 - 画面黑或卡，可以查看 `data/sessions/<sid>/webots.log` 和 `worker.log`；软件渲染启动比较慢，可以适当调大 `FOGSIM_START_TIMEOUT`。
 - 硬件渲染没有生效时，看 `session.json` 里的 `renderer` 和 `renderer_note`，确认 `/dev/dri` 权限，或者先切回 `software`。
-- 端口冲突时修改 `FOGSIM_WEB_PORT` 或 `FOGSIM_API_HOST_PORT`。
+- 端口冲突时修改 `FOGSIM_WEB_PORT`。

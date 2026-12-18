@@ -1,9 +1,9 @@
 // Free-view mouse controls: left drag orbit, right drag pan, wheel zoom.
-// Uses rAF coalescing and <=30Hz POST /s/<token>/view (DESIGN §8.4).
+// Uses rAF coalescing and <=30Hz POST /s/<sid>/view.
 (function () {
   const root = document.getElementById("free-view");
   if (!root) return;
-  const token = root.dataset.token;
+  const sid = root.dataset.sid;
   const img = root.querySelector("img");
   let acc = { orbit: [0, 0], pan: [0, 0], zoom: 0 };
   let dragging = null;
@@ -34,7 +34,7 @@
       acc.zoom = 0;
     }
     ops.forEach((body) => {
-      fetch(`/s/${encodeURIComponent(token)}/view`, {
+      fetch(`/s/${encodeURIComponent(sid)}/view`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -79,8 +79,8 @@
 (function () {
   const root = document.getElementById("algo-view");
   if (!root) return;
-  const token = root.dataset.token;
-  const stateUrl = root.dataset.stateUrl || `/s/${encodeURIComponent(token)}/user/state`;
+  const sid = root.dataset.sid;
+  const stateUrl = root.dataset.stateUrl || `/s/${encodeURIComponent(sid)}/user/state`;
   const stage = root.querySelector(".algo-stage");
   const info = root.querySelector(".signal-info");
   const img = root.querySelector("img");
@@ -97,7 +97,7 @@
       if (state.age_ms != null) parts.push(`age ${Math.round(state.age_ms)}ms`);
       info.textContent = parts.join(" · ");
       if (lastOn === false && img) {
-        img.src = `/s/${encodeURIComponent(token)}/user.mjpg?t=${Date.now()}`;
+        img.src = `/s/${encodeURIComponent(sid)}/user.mjpg?t=${Date.now()}`;
       }
     } else if (state) {
       info.textContent = state.connected

@@ -16,7 +16,6 @@
   <a href="/envconfigs">Envconfigs</a>
   <span class="spacer"></span>
   <span class="credit">designed by <strong>钠的水溶液</strong></span>
-  <span>API: {{ api_host }}:{{ api_port }}</span>
   <form method="post" action="/logout" class="inline"><button>Logout</button></form>
 </header>
 <main>
@@ -39,7 +38,6 @@
         {% for e in envconfigs %}<option value="{{ e.name }}">{{ e.name }}{% if not e.valid %} (invalid){% endif %}</option>{% endfor %}
       </select>
     </label>
-    <label>Token <input name="token" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
     <button type="submit">Start</button>
   </form>
 
@@ -53,16 +51,15 @@
   <div id="session-list"
        hx-get="/" hx-trigger="every 2s" hx-select="#session-list" hx-swap="outerHTML">
     <table>
-      <tr><th>Token</th><th>World</th><th>Vehicle</th><th>Envconfig</th><th>Status</th><th>Created</th><th>API</th><th>Actions</th></tr>
+      <tr><th>Session</th><th>World</th><th>Vehicle</th><th>Envconfig</th><th>Status</th><th>Created</th><th>Actions</th></tr>
       {% for s in sessions %}
       <tr>
-        <td>{% if s.status not in ('stopped', 'failed') %}<a href="/s/{{ s.token }}">{{ s.token }}</a>{% else %}{{ s.token }}{% endif %}</td>
+        <td>{% if s.status not in ('stopped', 'failed') %}<a href="/s/{{ s.id }}">{{ s.id }}</a>{% else %}{{ s.id }}{% endif %}</td>
         <td>{{ s.world }}</td>
         <td>{{ s.vehicle }}</td>
         <td>{{ s.envconfig or 'ideal' }}</td>
         <td>{{ s.status }}{% if s.message %}<div class="error">{{ s.message }}</div>{% endif %}</td>
         <td>{{ s.created_at }}</td>
-        <td>{{ api_host }}:{{ api_port }}</td>
         <td>
           {% if s.status in ('stopped', 'failed') %}
           <form method="post" action="/sessions/{{ s.id }}/delete" class="inline"

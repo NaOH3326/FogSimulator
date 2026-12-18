@@ -26,8 +26,8 @@ def _iso(ts):
 def test_create_session_reentry_limit_and_spawn_failure(manager):
     rec = SpawnRecorder(pid=111111)
     manager._spawn = rec
-    row, existing = manager.create_session("tok1", "demo", "demo_car")
-    assert existing is False and row["status"] == "starting"
+    row = manager.create_session("demo", "demo_car")
+    assert row["status"] == "starting"
     assert row["pgid"] == 111111 and row["worker_pid"] == 111111
     sid = row["id"]
     sid_dir = manager.session_dir(sid)
@@ -36,41 +36,43 @@ def test_create_session_reentry_limit_and_spawn_failure(manager):
         assert (sid_dir / name).exists(), name
     info = json.loads((sid_dir / "session.json").read_text())
     assert info["state_path"] == manager.state_path(sid)
+    assert info["api_sock"] == manager.api_socket_path(sid)
+    assert "token" not in info and "api_port" not in info  # legacy keys removed
     assert len(rec.calls) == 1
     cmd, kwargs = rec.calls[0]
     assert cmd[1:3] == ["-m", "worker.session"] and str(sid_dir) in cmd
     assert kwargs["start_new_session"] is True
     assert kwargs["env"]["FOGSIM_SID"] == sid
-    assert kwargs["env"]["FOGSIM_API_PORT"] == str(manager.api_port)
+    assert kwargs["env"]["FOGSIM_SESSION"] == sid
+    assert kwargs["env"]["FOGSIM_API_SOCK"] == manager.api_socket_path(sid)
+    assert "FOGSIM_API_PORT" not in kwargs["env"]
 
-    row2, existing2 = manager.create_session("tok1", "demo", "demo_car")
-    assert existing2 is True and row2["id"] == sid and len(rec.calls) == 1
+    row2 = manager.create_session("demo", "demo_car")
+    assert row2["id"] != sid and len(rec.calls) == 2
     with pytest.raises(ValidationError):
-        manager.create_session("..", "demo", "demo_car")
+        manager.create_session("no_such_world", "demo_car")
     with pytest.raises(ValidationError):
-        manager.create_session("tok2", "no_such_world", "demo_car")
-    with pytest.raises(ValidationError):
-        manager.create_session("tok2", "demo", "no_such_vehicle")
+        manager.create_session("demo", "no_such_vehicle")
     manager.max_sessions = 1
     with pytest.raises(SessionLimitExceeded):
-        manager.create_session("tok2", "demo", "demo_car")
+        manager.create_session("demo", "demo_car")
 
     manager.max_sessions = 0
     manager._spawn = SpawnRecorder(fail=OSError("boom"))
     with pytest.raises(SessionError):
-        manager.create_session("tok3", "demo", "demo_car")
+        manager.create_session("demo", "demo_car")
     failed = [s for s in manager.list_sessions()
-              if s["token"] == "tok3" and s["status"] == "failed"]
+              if s["status"] == "failed"]
     assert failed and "spawn failed" in (failed[0]["message"] or "")
     assert not manager.session_dir(failed[0]["id"]).exists()
-    assert manager.get_active_by_token("tok3") is None
+    assert manager.get_active_by_sid(failed[0]["id"]) is None
 
 
 def test_monitor_starting_running_paused_and_timeouts(manager):
     clock = [1000.0]
     manager._time = lambda: clock[0]
     manager._spawn = SpawnRecorder(pid=222222)
-    row, _ = manager.create_session("tok1", "demo", "demo_car")
+    row = manager.create_session("demo", "demo_car")
     sid = row["id"]
     buf = StateBuffer.create(manager.state_path(sid), 16, 12, free_w=8, free_h=6)
     with manager._connect() as conn:
@@ -105,7 +107,7 @@ def test_monitor_starting_running_paused_and_timeouts(manager):
 
     clock[0] = 2000.0
     manager._spawn = SpawnRecorder(pid=333333)
-    row, _ = manager.create_session("tok2", "demo", "demo_car")
+    row = manager.create_session("demo", "demo_car")
     sid2 = row["id"]
     with manager._connect() as conn:
         conn.execute("UPDATE sessions SET created_at=? WHERE id=?",
@@ -116,7 +118,7 @@ def test_monitor_starting_running_paused_and_timeouts(manager):
     assert row2["status"] == "failed" and "start timeout" in row2["message"]
 
     manager._spawn = SpawnRecorder(pid=444444)
-    row, _ = manager.create_session("tok3", "demo", "demo_car")
+    row = manager.create_session("demo", "demo_car")
     sid3 = row["id"]
     manager._active_procs[sid3] = FakeProc(pid=444444, rc=1)
     manager.monitor_once()
@@ -124,7 +126,7 @@ def test_monitor_starting_running_paused_and_timeouts(manager):
     assert row3["status"] == "failed" and "worker exited" in row3["message"]
 
     clock[0] = 3000.0
-    insert_session(manager, token="tokhb", sid="hb000001", status="running", pid=555555)
+    insert_session(manager, sid="hb000001", status="running", pid=555555)
     manager._active_procs["hb000001"] = FakeProc(pid=555555)
     b = StateBuffer.create(manager.state_path("hb000001"), 16, 12, free_w=8, free_h=6)
     b.set_worker_heartbeat(int((clock[0] - 10) * 1e9))
@@ -135,37 +137,36 @@ def test_monitor_starting_running_paused_and_timeouts(manager):
 
 
 def test_commands_and_stop(manager):
-    insert_session(manager, token="tok", sid="cmd00001", status="running", pid=None)
+    insert_session(manager, sid="cmd00001", status="running", pid=None)
     b = StateBuffer.create(manager.state_path("cmd00001"), 16, 12, free_w=8, free_h=6)
-    manager.pause_token("tok", True)
+    manager.pause_sid("cmd00001", True)
     assert b.desired_paused() == 1
-    manager.pause_token("tok", False)
+    manager.pause_sid("cmd00001", False)
     assert b.desired_paused() == 0
     b.write_input(3.0, 0.5, 0.5)
     epoch = b.reset_epoch()
-    manager.reset_token("tok")
+    manager.reset_sid("cmd00001")
     assert b.reset_epoch() == epoch + 1 and b.read_input().servo_deg == 0.0
-    manager.set_input("tok", servo=1.25, left=0.5, right=-0.5)
+    manager.set_input("cmd00001", servo=1.25, left=0.5, right=-0.5)
     assert b.read_input().servo_deg == pytest.approx(1.25)
     old = b.read_cam()
-    manager.view_token("tok", "orbit", dx=50.0, dy=0.0)
+    manager.view_sid("cmd00001", "orbit", dx=50.0, dy=0.0)
     assert b.read_cam().azimuth == pytest.approx(old.azimuth - 0.25)
-    insert_session(manager, token="st", sid="cmd00002", status="starting", pid=None)
+    insert_session(manager, sid="cmd00002", status="starting", pid=None)
     with pytest.raises(InvalidSessionState):
-        manager.pause_token("st", True)
+        manager.pause_sid("cmd00002", True)
     with pytest.raises(SessionNotFound):
-        manager.pause_token("missing", True)
+        manager.pause_sid("missing", True)
 
-    insert_session(manager, token="stoptok", sid="stop0001", status="running", pid=666666)
+    insert_session(manager, sid="stop0001", status="running", pid=666666)
     manager._active_procs["stop0001"] = FakeProc(pid=666666)
     b2 = StateBuffer.create(manager.state_path("stop0001"), 16, 12, free_w=8, free_h=6)
     result = asyncio.run(manager.stop_sid("stop0001", wait_worker=0.05, term_wait=0.05))
     assert result["status"] == "stopped" and result["stopped_at"]
-    assert manager.get_active_by_token("stoptok") is None
+    assert manager.get_active_by_sid("stop0001") is None
     assert not Path(manager.state_path("stop0001")).parent.exists()
     assert "stop0001" not in manager._active_procs
     assert asyncio.run(manager.stop_sid("stop0001"))["status"] == "stopped"
-    assert asyncio.run(manager.stop_by_token("stoptok")) is None
     b.close()
     b2.close()
 
@@ -190,7 +191,7 @@ def test_seed_samples(tmp_path, shm_root):
 
 
 def test_reconcile_retention_and_shutdown(manager):
-    insert_session(manager, token="orphan", sid="rec00001", status="running", pid=999998)
+    insert_session(manager, sid="rec00001", status="running", pid=999998)
     buf = StateBuffer.create(manager.state_path("rec00001"), 16, 12, free_w=8, free_h=6)
     sdir = manager.session_dir("rec00001")
     sdir.mkdir(parents=True)
@@ -204,9 +205,8 @@ def test_reconcile_retention_and_shutdown(manager):
     now = manager._time()
     for i, age_days in enumerate((0, 1, 9)):
         sid = f"old0000{i}"
-        tok = f"oldt{i}"
         ts = _iso(now - age_days * 86400)
-        insert_session(manager, token=tok, sid=sid, status="stopped",
+        insert_session(manager, sid=sid, status="stopped",
                        created_at=ts)
         with manager._connect() as conn:
             conn.execute("UPDATE sessions SET created_at=?, stopped_at=? WHERE id=?",
@@ -230,7 +230,7 @@ def test_reconcile_retention_and_shutdown(manager):
         called.append(sid)
         return {"id": sid, "status": "stopped"}
 
-    insert_session(manager, token="sd", sid="shut0001", status="running", pid=None)
+    insert_session(manager, sid="shut0001", status="running", pid=None)
     manager.stop_sid = fake_stop
     asyncio.run(manager.shutdown())
     assert called == ["shut0001"]
@@ -245,8 +245,8 @@ def test_delete_session_and_envconfig_snapshot(manager):
     }
     upload_envconfig(manager.envconfigs_dir, "noisy", json.dumps(env).encode())
     manager._spawn = SpawnRecorder(pid=888001)
-    row, existing = manager.create_session("del1", "demo", "demo_car", "noisy")
-    assert existing is False and row["envconfig"] == "noisy"
+    row = manager.create_session("demo", "demo_car", "noisy")
+    assert row["envconfig"] == "noisy"
     sid = row["id"]
     snap = json.loads((manager.session_dir(sid) / "envconfig.json").read_text())
     assert snap["id"] == "noisy" and snap["fog"]["enabled"] is True
@@ -270,15 +270,15 @@ def test_delete_session_and_envconfig_snapshot(manager):
         manager.delete_session(sid)
 
     manager._spawn = SpawnRecorder(pid=888002)
-    row2, _ = manager.create_session("del2", "demo", "demo_car")
+    row2 = manager.create_session("demo", "demo_car")
     manager._active_procs[row2["id"]].rc = 0
     with pytest.raises(InvalidSessionState):
-        asyncio.run(manager.delete_by_token("del2"))
-    assert asyncio.run(manager.delete_by_token("del2", stop_active=True)) is True
+        asyncio.run(manager.delete_by_sid(row2["id"]))
+    assert asyncio.run(manager.delete_by_sid(row2["id"], stop_active=True)) is True
     assert manager.get_by_sid(row2["id"]) is None
 
     with pytest.raises(ValidationError):
-        manager.create_session("del3", "demo", "demo_car", "missing_env")
-    insert_session(manager, token="f1", sid="fin00001", status="stopped")
-    insert_session(manager, token="f2", sid="fin00002", status="failed")
+        manager.create_session("demo", "demo_car", "missing_env")
+    insert_session(manager, sid="fin00001", status="stopped")
+    insert_session(manager, sid="fin00002", status="failed")
     assert manager.delete_finished() == 2

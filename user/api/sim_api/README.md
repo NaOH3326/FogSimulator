@@ -17,4 +17,4 @@ sim_api_cam_init / sim_api_get_fb / sim_api_get_imu
 sim_api_send_processed
 ```
 
-多个句柄使用相同 host/port/token 时，内部复用同一条模拟器连接。
+多个句柄使用相同 socket path 和 session 时，内部复用同一条模拟器连接。`sim_api_open` 在参数为空时会读取 `FOGSIM_API_SOCK` / `FOGSIM_SESSION`，因此会话内程序可以直接自动连接当前会话。
