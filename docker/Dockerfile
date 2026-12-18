@@ -53,7 +53,7 @@ RUN pip3 install --break-system-packages -r /app/requirements.txt
 
 COPY . /app
 ENV FOGSIM_SDK_DIR=/opt/fogsim
-RUN mkdir -p /workspace
+RUN mkdir -p /workspace /run/fogsim && touch /run/fogsim/api.sock
 RUN bash /app/docker/build_sdk.sh /opt/fogsim \
     && bash /app/docker/build_controllers.sh \
     && cp /app/docker/entrypoint.sh /usr/local/bin/fogsim-entrypoint.sh \

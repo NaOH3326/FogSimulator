@@ -142,18 +142,33 @@ def build_sandbox_command(
     fsize_mb: int = 200,
     max_procs: int = 64,
     extra_env: Optional[Dict[str, str]] = None,
+    workspace_readonly: bool = False,
+    api_socket_path: Optional[Path] = None,
+    fogsim_session: Optional[str] = None,
 ) -> Tuple[List[str], Optional[str], Optional[Dict[str, str]]]:
     """Build (argv, cwd, env) for the selected backend."""
     workspace = Path(workspace).resolve()
     sdk_dir = Path(sdk_dir).resolve()
     script = _limit_prefix(timeout_s, memory_mb, cpu_s, fsize_mb, max_procs) + script
     inner = _inner_argv(script)
+
+    def runtime_env(inner_sock: str) -> Dict[str, str]:
+        extra = dict(extra_env or {})
+        if api_socket_path is not None:
+            extra["FOGSIM_API_SOCK"] = inner_sock
+        if fogsim_session is not None:
+            extra["FOGSIM_SESSION"] = fogsim_session
+        return extra
+
     if backend == "local":
-        env = _inner_env(str(workspace), str(sdk_dir), extra_env)
+        sock = str(Path(api_socket_path).resolve()) if api_socket_path else ""
+        env = _inner_env(str(workspace), str(sdk_dir), runtime_env(sock))
         env["PATH"] = os.environ.get("PATH", env["PATH"])
         return inner, str(workspace), env
 
-    env = _inner_env("/workspace", "/opt/fogsim", extra_env)
+    env = _inner_env(
+        "/workspace", "/opt/fogsim",
+        runtime_env("/run/fogsim/api.sock" if api_socket_path is not None else ""))
     if backend == "bwrap":
         exe = _which("bwrap")
         if not exe:
@@ -176,7 +191,13 @@ def build_sandbox_command(
         if sdk_dir.is_dir():
             argv += ["--dir", "/opt/fogsim",
                      "--ro-bind", str(sdk_dir), "/opt/fogsim"]
-        argv += ["--bind", str(workspace), "/workspace"]
+        argv += ["--ro-bind" if workspace_readonly else "--bind",
+                 str(workspace), "/workspace"]
+        if api_socket_path is not None:
+            # Mount only the session API socket, never state.bin.
+            argv += ["--dir", "/run/fogsim",
+                     "--bind", str(Path(api_socket_path).resolve()),
+                     "/run/fogsim/api.sock"]
         if Path("/dev/shm").exists():
             argv += ["--tmpfs", "/dev/shm"]
         argv += ["--clearenv"]
@@ -215,8 +236,13 @@ def build_sandbox_command(
         ]
         if sdk_dir.is_dir():
             argv += ["--bindmount_ro", f"{sdk_dir}:/opt/fogsim"]
-        argv += ["--bindmount", f"{workspace}:/workspace",
-                 "--tmpfsmount", "/tmp", "--tmpfsmount", "/proc"]
+        argv += ["--bindmount_ro" if workspace_readonly else "--bindmount",
+                 f"{workspace}:/workspace"]
+        if api_socket_path is not None:
+            # Dockerfile provides the empty /run/fogsim/api.sock mountpoint.
+            argv += ["--bindmount",
+                     f"{Path(api_socket_path).resolve()}:/run/fogsim/api.sock"]
+        argv += ["--tmpfsmount", "/tmp", "--tmpfsmount", "/proc"]
         for hidden in ("/data", "/dev/shm"):
             if Path(hidden).exists():
                 argv += ["--tmpfsmount", hidden]

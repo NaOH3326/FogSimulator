@@ -50,6 +50,7 @@ FOGSIM_RENDERER=software docker compose up -d
 | `samples/` | 内置赛道、车辆与扰动预设 | [samples/README.md](samples/README.md) |
 | `docker/` | 镜像构建、环境变量、硬件渲染与常见问题 | [docker/README.md](docker/README.md) |
 | `docs/` | 下一阶段项目规划与实施路线 | [docs/ROADMAP.md](docs/ROADMAP.md) |
+| `docs/HEADLESS_AGENT.md` | agent headless HTTP 提交、shell/日志读取与示例 | [docs/HEADLESS_AGENT.md](docs/HEADLESS_AGENT.md) |
 
 ## 常用命令
 

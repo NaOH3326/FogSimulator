@@ -41,6 +41,11 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | `FOGSIM_API_HOST` | 外部 TCP API 监听地址 | `0.0.0.0` |
 | `FOGSIM_API_PORT` | 容器内外部 TCP API 端口 | `31000` |
 | `FOGSIM_API_HOST_PORT` | 宿主机映射到 31000 的端口 | `31000` |
+| `FOGSIM_API_KEY` | agent headless API / shell 的 Bearer key；空则仅网页登录态可用 | 空 |
+| `FOGSIM_RUN_TIMEOUT` | 用户程序运行超时（秒） | `120` |
+| `FOGSIM_MAX_HEADLESS_JOBS` | 同时运行的 headless 任务上限 | `2` |
+| `FOGSIM_JOB_TTL` | headless 任务结果保留时间（秒） | `3600` |
+| `FOGSIM_HEADLESS_RATE_LIMIT` | 每身份每分钟提交任务上限 | `60` |
 | `FOGSIM_SDK_DIR` | 预编译 SDK 的安装前缀 | `/opt/fogsim` |
 | `FOGSIM_SANDBOX` | 编译沙箱后端：`auto`、`nsjail`、`bwrap` 或 `local`（仅开发/测试） | `auto` |
 | `FOGSIM_COMPILE_TIMEOUT` | 编译墙钟超时（秒） | `30` |
@@ -50,7 +55,7 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 
 ## 编译沙箱
 
-`docker/build_sdk.sh` 在镜像构建时把 `c_api.h`、`sim_api.h`、C API 头文件和 `libfogsim_c_api.a`、`libsim_api.{a,so}` 安装到 `/opt/fogsim`，并复制 Python `py_api` 包装层。用户源码上传后写入 `data/sessions/<sid>/workspace/`，编译时挂载到沙箱的 `/workspace`，SDK 以只读方式挂载到 `/opt/fogsim`，不会挂载 `/data` 或会话 `api.sock`/`state.bin`。
+`docker/build_sdk.sh` 在镜像构建时把 `c_api.h`、`sim_api.h`、C API 头文件和 `libfogsim_c_api.a`、`libsim_api.{a,so}` 安装到 `/opt/fogsim`，并复制 Python `py_api` 包装层。用户源码上传后写入 `data/sessions/<sid>/workspace/`，编译时挂载到沙箱的 `/workspace`，SDK 以只读方式挂载到 `/opt/fogsim`，不会挂载 `/data` 或会话 `api.sock`/`state.bin`。运行用户程序时 `/workspace` 改为只读，且只把当前会话的 `api.sock` 挂载到沙箱内 `/run/fogsim/api.sock`；`/data`、`/dev/shm`、`state.bin` 均不可见。
 
 Docker 默认 seccomp 会阻止 `unshare()`，因此 `compose.yaml` 为服务设置了 `seccomp:unconfined`，让 nsjail/bubblewrap 能在用户命名空间中运行；公网只暴露 portal 的 HTTPS，不暴露沙箱端口或进程。`FOGSIM_SANDBOX=auto` 会依次探测 nsjail 和 bubblewrap；如果目标内核不允许命名空间，可以临时改为 `local` 仅做开发调试，不要用于公网。容器入口降权到 `FOGSIM_UID:FOGSIM_GID` 后运行，确保沙箱内编译产物与宿主 `data/` 权限一致。
 

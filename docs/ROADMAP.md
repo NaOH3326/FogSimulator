@@ -427,25 +427,25 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 3：自动运行与错误处理
 
-- [ ] 进入 session 自动启动仿真；
-- [ ] 上传成功后自动编译并运行；
-- [ ] 运行沙箱只挂载 `api.sock`；
-- [ ] 编译错误、程序崩溃、超时后的清理状态机；
+- [x] 进入 session 自动启动仿真；
+- [x] 上传成功后自动编译并运行；
+- [x] 运行沙箱只挂载 `api.sock`；
+- [ ] 编译错误、程序崩溃、超时后的清理状态机（目前停止程序、保留日志/shell，仿真暂不自动停机）；
 - [ ] 停止仿真但保留只读终端；
-- [ ] 重新上传覆盖 workspace 并自动重新编译/重启；
-- [ ] 进程组、孤儿进程和退出 session 全量清理；
-- [ ] `controller.log` 捕获和展示。
+- [x] 重新上传覆盖 workspace 并自动重新编译/重启；
+- [x] 进程组、孤儿进程和退出 session 全量清理；
+- [x] `controller.log` 捕获和展示。
 
 ### 阶段 3.5：Agent headless HTTP API
 
-- [ ] 设计并实现 `/api/v1/headless/runs` 提交、状态查询和结果/shell/日志下载接口；
-- [ ] API key 认证（HTTPS + Bearer token）与速率/并发限制；
-- [ ] 复用阶段 2/3 的编译沙箱和运行沙箱；
-- [ ] headless 会话自动启动（无浏览器），支持 `WEBOTS_MODE=fast`；
-- [ ] 将 session shell（编译日志、用户 stdout/stderr、服务端提示）通过 HTTP 暴露给 agent；
-- [ ] 快速失败：编译错误/程序崩溃立即返回 shell/日志；
-- [ ] job 结果 TTL 和磁盘清理；
-- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程（用户程序 `printf` 自定义数据）。
+- [x] 设计并实现 `/api/v1/headless/runs` 提交、状态查询和结果/shell/日志下载接口；
+- [x] API key 认证（Bearer token）与速率/并发限制；
+- [x] 复用阶段 2/3 的编译沙箱和运行沙箱；
+- [x] headless 会话自动启动（无浏览器），支持 `mode=fast` / `WEBOTS_MODE=fast`；
+- [x] 将 session shell（编译日志、用户 stdout/stderr、服务端提示）通过 HTTP 暴露给 agent；
+- [x] 快速失败：编译错误/程序崩溃立即返回 shell/日志；
+- [x] job 结果 TTL 和磁盘清理；
+- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程（示例已加入 `examples/headless_agent.py`；待真实 Webots 容器端到端验证）。
 
 ### 阶段 3.6：外部板卡远程接入
 

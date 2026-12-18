@@ -27,6 +27,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, workspace
 from .gateway import GatewayServer
+from .jobs import HeadlessJobManager, JobLimitExceeded, JobNotFound
 from .sessions import (
     InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
     SessionNotFound,
@@ -126,6 +127,7 @@ def public_host(request: Request) -> str:
 
 def create_app(data_dir: Optional[str] = None) -> FastAPI:
     manager = SessionManager(data_dir=data_dir)
+    job_manager = HeadlessJobManager(manager)
     secret = auth.session_secret()
 
     async def retention_loop() -> None:
@@ -139,9 +141,11 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         manager.init_db()
+        job_manager.load()
         manager.seed_samples()
         manager.reconcile()
         manager.start_monitor()
+        job_manager.start_cleanup()
         host = os.environ.get("FOGSIM_API_HOST", "0.0.0.0")
         try:
             port = int(os.environ.get("FOGSIM_API_PORT", str(manager.api_port)))
@@ -159,6 +163,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             task = app.state.retention_task
             if task is not None:
                 task.cancel()
+            await job_manager.shutdown()
             gw = app.state.gateway
             if gw is not None:
                 await gw.close()
@@ -167,6 +172,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     app = FastAPI(title="FogSim", lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=secret)
     app.state.manager = manager
+    app.state.job_manager = job_manager
     app.state.gateway = None
     app.state.retention_task = None
 
@@ -287,6 +293,9 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             extra += f" | renderer: {html.escape(renderer)}"
         if cfg_info:
             extra += f" | cam: {html.escape(cfg_info)}"
+        prog = manager.program_info(row["id"])
+        if prog:
+            extra += f" | run: {html.escape(str(prog.get('status') or '-'))}"
         frag = (f"<div class='status'><b>status:</b> {html.escape(row['status'])} | "
                 f"sim_state: {sim_state} | sim_time: {sim_time_ns / 1e9:.2f}s | "
                 f"frame_seq: {seq}" + extra +
@@ -417,6 +426,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             "api_port": manager.api_port,
             "api_token": row.get("api_token"),
             "api_sock": info.get("api_sock"),
+            "run": manager.program_info(row["id"]),
             "renderer": info.get("renderer"),
             "renderer_note": info.get("renderer_note")})
 
@@ -424,7 +434,8 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def session_log(request: Request, sid: str, name: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        if name not in ("worker.log", "webots.log", "events.log", "compile.log"):
+        if name not in ("worker.log", "webots.log", "events.log", "compile.log",
+                        "controller.log", "shell.log"):
             return HTMLResponse("unknown log", status_code=404)
         row = manager.get_active_by_sid(sid)
         if row is None:
@@ -433,6 +444,25 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if not path.is_file():
             return HTMLResponse("log not found", status_code=404)
         return FileResponse(str(path), media_type="text/plain", filename=name)
+
+    @app.get("/s/{sid}/shell")
+    async def session_shell(request: Request, sid: str):
+        if not auth.is_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        row = manager.get_by_sid(sid)
+        if row is None:
+            return HTMLResponse("session not found", status_code=404)
+        return Response(manager.shell_text(sid),
+                        media_type="text/plain; charset=utf-8")
+
+    @app.get("/s/{sid}/run.json")
+    async def session_run_json(request: Request, sid: str):
+        if not auth.is_authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        row = manager.get_by_sid(sid)
+        if row is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        return JSONResponse(manager.program_info(sid) or {"sid": sid, "status": "idle"})
 
     @app.post("/s/{sid}/upload")
     async def session_upload(request: Request, sid: str):
@@ -459,10 +489,17 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         try:
             await asyncio.to_thread(
                 manager.upload_workspace, sid, data, upload.filename or "")
+            result = await asyncio.to_thread(manager.compile_sid, sid)
+            if result.get("ok"):
+                await asyncio.to_thread(manager.start_program, sid)
+            else:
+                manager._append_shell(sid, f"[upload] compile failed: {result.get('status')}")
         except ValidationError as exc:
             return HTMLResponse(f"upload rejected: {html.escape(str(exc))}", status_code=400)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
+        except (InvalidSessionState, SessionError) as exc:
+            manager._append_shell(sid, f"[upload] auto-run error: {exc}")
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
     @app.post("/s/{sid}/compile")
@@ -470,11 +507,15 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if (r := auth.require_login(request)) is not None:
             return r
         try:
-            await asyncio.to_thread(manager.compile_sid, sid)
+            result = await asyncio.to_thread(manager.compile_sid, sid)
+            if result.get("ok"):
+                await asyncio.to_thread(manager.start_program, sid)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except InvalidSessionState as exc:
             return HTMLResponse(html.escape(str(exc)), status_code=409)
+        except SessionError as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=500)
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
     # -- MJPEG ------------------------------------------------------------
@@ -924,7 +965,128 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             return render_vehicles(request, f"delete failed: {exc}", 500)
         return RedirectResponse("/vehicles", status_code=303)
 
+    # -- headless HTTP jobs for zero-environment agents --------------------
 
+    def _api_unauthorized() -> JSONResponse:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    @app.post("/api/v1/headless/runs")
+    async def headless_submit(request: Request):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        identity = request.headers.get("authorization", "")
+        if not identity:
+            identity = request.client.host if request.client else "unknown"
+        try:
+            job_manager.allow_submit(identity)
+        except JobLimitExceeded as exc:
+            return JSONResponse({"error": str(exc)}, status_code=429)
+        try:
+            form = await request.form()
+        except Exception:
+            return JSONResponse({"error": "invalid form"}, status_code=400)
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            return JSONResponse({"error": "file is required"}, status_code=400)
+        world = str(form.get("world", "")).strip()
+        vehicle = str(form.get("vehicle", "")).strip()
+        envconfig = str(form.get("envconfig", "")).strip() or None
+        if not world or not vehicle:
+            return JSONResponse(
+                {"error": "world and vehicle are required"}, status_code=400)
+        mode = str(form.get("mode", "")).strip().lower() or None
+        if mode not in (None, "realtime", "fast"):
+            return JSONResponse({"error": "mode must be realtime or fast"}, status_code=400)
+        timeout_s: Optional[float] = None
+        raw_timeout = str(form.get("timeout_s", "")).strip()
+        if raw_timeout:
+            try:
+                timeout_s = float(raw_timeout)
+            except ValueError:
+                return JSONResponse({"error": "timeout_s must be a number"}, status_code=400)
+            if not math.isfinite(timeout_s) or timeout_s <= 0:
+                return JSONResponse({"error": "timeout_s must be > 0"}, status_code=400)
+            timeout_s = min(timeout_s, 3600.0)
+        limit = workspace.max_upload_bytes()
+        try:
+            data = await upload.read(limit + 1)
+        except Exception as exc:
+            return JSONResponse({"error": f"upload failed: {exc}"}, status_code=400)
+        if len(data) > limit:
+            return JSONResponse({"error": "upload too large"}, status_code=413)
+        try:
+            job = await job_manager.create_job(
+                world=world, vehicle=vehicle, envconfig=envconfig,
+                filename=upload.filename or "", data=data,
+                webots_mode=mode, timeout_s=timeout_s)
+        except ValidationError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except JobLimitExceeded as exc:
+            return JSONResponse({"error": str(exc)}, status_code=429)
+        except SessionLimitExceeded as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        except SessionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+        active = job.get("status") in ("queued", "running", "preparing")
+        return JSONResponse(job_manager.result_payload(job["job_id"]),
+                            status_code=202 if active else 200)
+
+    @app.get("/api/v1/headless/runs/{job_id}")
+    async def headless_status(request: Request, job_id: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            return JSONResponse(job_manager.result_payload(job_id))
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+
+    @app.get("/api/v1/headless/runs/{job_id}/result")
+    async def headless_result(request: Request, job_id: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            payload = job_manager.result_payload(job_id)
+            payload["logs"] = job_manager.log_names(job_id)
+            return JSONResponse(payload)
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+
+    @app.get("/api/v1/headless/runs/{job_id}/shell")
+    async def headless_shell(request: Request, job_id: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            text = job_manager.shell_text(job_id)
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+        return Response(text, media_type="text/plain; charset=utf-8")
+
+    @app.get("/api/v1/headless/runs/{job_id}/logs")
+    async def headless_logs(request: Request, job_id: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            job_manager.get(job_id)
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+        base = f"/api/v1/headless/runs/{job_id}/logs"
+        logs = []
+        for item in job_manager.log_names(job_id):
+            logs.append({**item, "url": f"{base}/{item['name']}"})
+        return JSONResponse({"job_id": job_id, "logs": logs})
+
+    @app.get("/api/v1/headless/runs/{job_id}/logs/{name}")
+    async def headless_log_file(request: Request, job_id: str, name: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            job_manager.get(job_id)
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+        text = job_manager.log_text(job_id, name)
+        if text is None:
+            return JSONResponse({"error": "log not found"}, status_code=404)
+        return Response(text, media_type="text/plain; charset=utf-8")
 
     return app
 

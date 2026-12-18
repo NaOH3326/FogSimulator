@@ -33,6 +33,8 @@
       <a href="/s/{{ sid }}/logs/webots.log">webots.log</a>
       <a href="/s/{{ sid }}/logs/events.log">events.log</a>
       <a href="/s/{{ sid }}/logs/compile.log">compile.log</a>
+      <a href="/s/{{ sid }}/logs/controller.log">controller.log</a>
+      <a href="/s/{{ sid }}/shell">shell</a>
       <a href="/s/{{ sid }}/session.json">session.json</a>
     </span>
   </div>
@@ -46,7 +48,7 @@
     </form>
     <form method="post" action="/s/{{ sid }}/compile" class="inline">
       <button>编译</button>
-      <span class="hint">编译输出写入 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a></span>
+      <span class="hint">编译成功后自动运行；输出见 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a> 与 <a href="/s/{{ sid }}/shell">shell</a></span>
     </form>
   </details>
   <div class="actions">

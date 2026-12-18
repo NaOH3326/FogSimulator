@@ -38,3 +38,19 @@ def require_login(request: Request):
     if not is_logged_in(request):
         return login_redirect()
     return None
+
+
+def api_key_ok(request: Request) -> bool:
+    key = os.environ.get("FOGSIM_API_KEY", "")
+    if not key:
+        return False
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        return False
+    supplied = header[7:].strip()
+    return hmac.compare_digest(supplied, key)
+
+
+def is_authorized(request: Request) -> bool:
+    """Web session cookie or configured API key (for agent/shell HTTP access)."""
+    return is_logged_in(request) or api_key_ok(request)

@@ -224,7 +224,6 @@ class WorkerSession:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
-        data.pop("api_port", None)
         data.pop("token", None)
         data.update({
             "sid": self.sid,

@@ -43,7 +43,9 @@ Envconfigs 页面提供滑条和数字输入框，可以载入已有预设（内
 
 - 登录与页面：`GET/POST /login`、`POST /logout`、`GET /`、`GET /s/<sid>`。
 - 会话控制：`POST /sessions/new`、`/s/<sid>/pause|resume|reset|stop`、`/sessions/<sid>/delete`、`/s/<sid>/delete`、`POST /sessions/clear-finished`。
-- 代码与编译：`POST /s/<sid>/upload`（multipart 字段 `file`）、`POST /s/<sid>/compile`；上传会完全覆盖 `workspace/`，编译结果在 `build.json`，日志在 `compile.log`。
+- 代码与编译：`POST /s/<sid>/upload`（multipart 字段 `file`）、`POST /s/<sid>/compile`；上传会完全覆盖 `workspace/`，编译结果在 `build.json`，编译成功自动在运行沙箱中启动程序；日志在 `compile.log`、`controller.log`，汇总终端文本在 `shell.log`。
+- Shell/运行状态：`GET /s/<sid>/shell`、`GET /s/<sid>/run.json`、`GET /s/<sid>/logs/controller.log`；支持登录态或 `Authorization: Bearer $FOGSIM_API_KEY`。`/s/<sid>/shell` 与 `/api/v1/headless/runs/<job_id>/shell` 返回同一份 shell 文本。
+- Agent headless 任务：`POST /api/v1/headless/runs`（multipart：`world`、`vehicle`、可选 `envconfig`/`mode`/`timeout_s`、`file`）、`GET /api/v1/headless/runs/<job_id>`、`/result`、`/shell`、`/logs`、`/logs/<name>`。完整示例见 [docs/HEADLESS_AGENT.md](../docs/HEADLESS_AGENT.md)。
 - 视图与数据：`/s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`/s/<sid>/view`、`/s/<sid>/session.json`、`/s/<sid>/logs/<name>`。日志白名单为 `worker.log`、`webots.log`、`events.log`、`compile.log`。
 - 配置管理：`/worlds/upload`、`/worlds/generate`、`/worlds/{name}/background`、`/worlds/{name}/delete`；`/worlds/{name}/route`、`/worlds/{name}/route.json`、`/worlds/{name}/route.png`、`/worlds/{name}/route.h`；`/vehicles/upload`、`/vehicles/generate`、`/vehicles/{name}/delete`；`/envconfigs/create`、`/envconfigs/upload`、`/envconfigs/{name}/delete`。
 
