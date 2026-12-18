@@ -1,17 +1,16 @@
 # FogSim 下位机接口 SDK（`user/`，协议 v2）
 
-这是面向下位机/算法工程的独立接口目录，不依赖 `client/` 或仓库其余
-Python/C++ 源码。
+这是面向下位机/算法工程的独立接口目录，不依赖仓库其余 Python/C++ 源码。
 
 ```text
 user/
   fogsim_api.h      # C99 单头文件（POSIX socket，零依赖；可直接拷到目标板工程）
   fogsim_api.py     # Python 标准库镜像
+  fogsim_jpeg.h     # C 示例用极简灰度 JPEG 编码器（PUT_PROC 调试图）
   stb_image.h       # C 示例解码 JPEG 用（公共领域，也可替换为 libjpeg-turbo）
+  examples/         # line_follow.{c,py}、lap_demo.{c,py}、national2025_route.h
   README.md
 ```
-
-`client/fogsim_client.{h,py}` 保留为兼容 shim，实际实现都收口到本目录。
 
 ---
 
@@ -127,10 +126,10 @@ fogsim_close(&dev);
 `fogsim_fb_meta` / `fogsim_client` / `fogsim_connect` / `fogsim_get_framebuffer`
 是兼容别名，新工程建议使用 `fogsim_device` / `fogsim_dev_connect` 等新名字。
 
-C 示例（`client/examples/line_follow.c`）用 `stb_image.h` 解码 JPEG：
+C 示例（`user/examples/line_follow.c`）用 `stb_image.h` 解码 JPEG：
 
 ```bash
-gcc -std=c99 -O2 -Wall -Wextra client/examples/line_follow.c -o line_follow -lm
+gcc -std=c99 -O2 -Wall -Wextra user/examples/line_follow.c -o line_follow -lm
 ./line_follow <host> 31000 <token>
 ```
 
@@ -161,8 +160,7 @@ print(dev.get_imu())
 dev.close()
 ```
 
-也可以继续 `from client.fogsim_client import FogSimClient`（兼容 shim）。
-示例：`client/examples/line_follow.py`、`client/examples/lap_demo.py`
+示例：`user/examples/line_follow.py`、`user/examples/lap_demo.py`
 （JPEG 解码使用 OpenCV）；`line_follow.py` 还会把二值化结果通过 `PUT_PROC`
 推到 Algo View。
 

@@ -35,7 +35,7 @@
     </label>
     <label>Envconfig
       <select name="envconfig">
-        <option value="">(none: ideal world)</option>
+        <option value="">(none)</option>
         {% for e in envconfigs %}<option value="{{ e.name }}">{{ e.name }}{% if not e.valid %} (invalid){% endif %}</option>{% endfor %}
       </select>
     </label>

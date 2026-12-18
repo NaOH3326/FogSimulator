@@ -58,6 +58,13 @@ def test_osd_projection_center_and_draw_order():
                           valid=1, pose_x=0.0, pose_y=0.0, pose_yaw=0.0),
                 bytes([1, 2, 3, 255]) * (64 * 48))
     out = process_raw_frame(raw, world, vehicle)
-    # Real camera purity: legacy fog polygons / OSD never touch camera output.
-    assert out[24, 32].tolist() == [3, 2, 1]
-    assert out[10, 10].tolist() == [3, 2, 1]
+    # Fog polygons are zero-visibility zones: whole camera frame pure white.
+    assert out[24, 32].tolist() == [255, 255, 255]
+    assert out[10, 10].tolist() == [255, 255, 255]
+    # Outside every fog polygon the real camera image is untouched.
+    raw_out = Frame(FrameMeta(epoch=0, seq=2, capture_ns=6, width=64, height=48,
+                              valid=1, pose_x=4.0, pose_y=3.0, pose_yaw=0.0),
+                    bytes([1, 2, 3, 255]) * (64 * 48))
+    out2 = process_raw_frame(raw_out, world, vehicle)
+    assert out2[24, 32].tolist() == [3, 2, 1]
+    assert out2[10, 10].tolist() == [3, 2, 1]

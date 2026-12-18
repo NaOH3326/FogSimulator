@@ -31,7 +31,8 @@ def test_create_session_reentry_limit_and_spawn_failure(manager):
     assert row["pgid"] == 111111 and row["worker_pid"] == 111111
     sid = row["id"]
     sid_dir = manager.session_dir(sid)
-    for name in ("world.json", "track.png", "vehicle.json", "session.json", "worker.log"):
+    for name in ("world.json", "track.png", "vehicle.json", "session.json",
+                 "worker.log", "events.log"):
         assert (sid_dir / name).exists(), name
     info = json.loads((sid_dir / "session.json").read_text())
     assert info["state_path"] == manager.state_path(sid)
@@ -175,57 +176,16 @@ def test_seed_samples(tmp_path, shm_root):
     m = SessionManager(data_dir=str(tmp_path / "fresh"), app_root=str(root))
     m.init_db()
     m.seed_samples()
-    assert (m.worlds_dir / "demo" / "world.json").is_file()
-    assert (m.worlds_dir / "demo" / "track.png").is_file()
     assert (m.worlds_dir / "national2025" / "world.json").is_file()
+    assert (m.worlds_dir / "national2025" / "track.png").is_file()
+    assert not (m.worlds_dir / "demo").exists()
     assert (m.vehicles_dir / "demo_car.json").is_file()
     assert (m.envconfigs_dir / "foggy_demo.json").is_file()
-    # Existing sample must not be overwritten or duplicated.
-    sentinel = m.worlds_dir / "demo" / "world.json"
+    # Existing samples must not be overwritten.
+    sentinel = m.worlds_dir / "national2025" / "world.json"
     sentinel.write_text("custom")
     m.seed_samples()
     assert sentinel.read_text() == "custom"
-    # Legacy bundled demo_car (old large geometry + 640x480 camera) is upgraded
-    # once; user-modified files stay untouched.
-    import copy
-    old_vehicle = json.loads((root / "vehicles_sample" / "demo_car.json").read_text())
-    old_vehicle["vehicle"].update({
-        "wheelbase_m": 0.40, "track_width_m": 0.26,
-        "wheel_radius_m": 0.05, "wheel_width_m": 0.03,
-        "wheel_mass_kg": 0.05,
-        "servo_calibration": [[-45.0, -0.50], [0.0, 0.0], [45.0, 0.50]],
-    })
-    old_vehicle["vehicle"]["physics"].update({
-        "mass_kg": 1.5, "body_size_m": [0.36, 0.22, 0.10],
-        "ground_clearance_m": 0.03, "tire_friction": 1.0,
-        "steering_limit_rad": 0.50,
-    })
-    old_vehicle["actuators"]["servo"].update({
-        "tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
-    })
-    old_vehicle["actuators"]["motor"].update({
-        "tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0,
-    })
-    old_vehicle["sensors"]["camera"].update({
-        "width": 640, "height": 480, "fov_deg": 60.0, "fps": 30,
-        "mount": {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16, "pitch_deg": 0.0},
-    })
-    (m.vehicles_dir / "demo_car.json").write_text(json.dumps(old_vehicle))
-    m.seed_samples()
-    upgraded = json.loads((m.vehicles_dir / "demo_car.json").read_text())
-    assert upgraded["sensors"]["camera"]["width"] == 1280
-    assert upgraded["sensors"]["camera"]["height"] == 720
-    assert upgraded["sensors"]["camera"]["fov_deg"] == 120.0
-    assert upgraded["vehicle"]["wheelbase_m"] == 0.132
-    custom = copy.deepcopy(upgraded)
-    custom["vehicle"]["physics"]["mass_kg"] = 1.7
-    custom["sensors"]["camera"]["width"] = 640
-    custom["sensors"]["camera"]["height"] = 480
-    (m.vehicles_dir / "demo_car.json").write_text(json.dumps(custom))
-    m.seed_samples()
-    kept = json.loads((m.vehicles_dir / "demo_car.json").read_text())
-    assert kept["vehicle"]["physics"]["mass_kg"] == 1.7
-    assert kept["sensors"]["camera"]["width"] == 640
     m.pool.close_all()
 
 

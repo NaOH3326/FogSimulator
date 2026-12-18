@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import cv2
+import numpy as np
 from fastapi.testclient import TestClient
 
 from portal.app import create_app
@@ -30,14 +32,24 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert r.status_code == 200 and "demo" in r.text
         assert "/worlds/demo/track.png" in r.text
         assert client.get("/worlds/demo/track.png").status_code == 200
+        assert 'id="wg-panel"' in r.text
+        assert "/worlds/demo/background" in r.text
+        assert "<details class=\"collapsible\" id=\"wg-panel\" >" in r.text
+        assert 'id="wg-panel" open' not in r.text
+        js = client.get("/static/worldgen.js")
+        assert js.status_code == 200 and "onCanvasClick" in js.text
         r = client.get("/vehicles")
         assert r.status_code == 200 and "demo_car" in r.text
+        assert 'id="vehicle-gen-panel"' in r.text
+        assert 'id="vehicle-gen-panel" open' not in r.text
         assert client.get("/static/htmx.min.js").status_code == 200
 
         # Envconfig management + session form optional selection.
         page = client.get("/envconfigs")
         assert page.status_code == 200
         assert 'id="envconfig-builder"' in page.text and 'type="range"' in page.text
+        assert '<details class="collapsible" id="ec-builder-panel">' in page.text
+        assert 'id="ec-builder-panel" open' not in page.text
         assert 'name="fog.visibility_m"' in page.text
         assert 'name="camera.noise_gaussian_sigma"' in page.text
         assert 'name="imu.scale_error.5"' in page.text
@@ -124,6 +136,7 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert js["has_signal"] is False and js["connected"] is False
         assert js["timeout_ms"] == 1000
         assert client.get("/s/smoke/logs/worker.log").status_code == 200
+        assert client.get("/s/smoke/logs/events.log").status_code == 200
         assert client.get("/s/smoke/logs/../secret").status_code == 404
         r = client.post("/sessions/new", data={
             "token": "smoke", "world": "demo", "vehicle": "demo_car"})
@@ -175,3 +188,67 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         r = client.post("/sessions/clear-finished")
         assert r.status_code == 303
         assert mgr.get_by_sid(row3["id"]) is None
+
+        # Generators: shape world, image world, vehicle + background switch.
+        r = client.post("/worlds/generate", data={
+            "mode": "shape", "name": "genw", "width_m": "6", "height_m": "4",
+            "shape": "oval", "lane_width_m": "0.45", "background": "stars"})
+        assert r.status_code == 303 and r.headers["location"] == "/worlds"
+        assert (mgr.worlds_dir / "genw" / "world.json").is_file()
+        img_bytes = cv2.imencode(".png", np.zeros((20, 30, 3), np.uint8))[1].tobytes()
+        meta = json.dumps({
+            "start": {"x": 1.0, "y": 1.0, "yaw_rad": 0.0},
+            "obstacles": [{
+                "id": "ped1", "type": "pedestrian", "x": 2.0, "y": 1.0,
+                "diameter_m": 0.4, "height_m": 1.6,
+                "motion": {"mode": "loop", "speed_mps": 0.5,
+                           "waypoints": [[2.0, 1.0], [3.0, 1.0]]},
+            }],
+            "fog_polygons": [[[1.0, 2.0], [2.0, 2.0], [2.0, 3.0], [1.0, 3.0]]],
+            "qr_codes": [{"id": "qr1", "content": "hi", "x": 2.0, "y": 2.0,
+                          "size_m": 0.2, "height_m": 0.2, "yaw_rad": 0.0}],
+        })
+        r = client.post("/worlds/generate", data={
+            "mode": "image", "name": "genimg", "width_m": "4", "height_m": "3",
+            "background": "solar_system", "world_meta": meta,
+        }, files={"track_image": ("map.png", img_bytes, "image/png")})
+        assert r.status_code == 303 and r.headers["location"] == "/worlds"
+        saved = json.loads((mgr.worlds_dir / "genimg" / "world.json").read_text())
+        assert saved["background"] == "solar_system"
+        assert saved["obstacles"][0]["motion"]["mode"] == "loop"
+        assert saved["qr_codes"][0]["content"] == "hi"
+        assert saved["track"]["fog_polygons"]
+        # Generate error re-opens the generator panel.
+        r = client.post("/worlds/generate", data={"mode": "image", "name": "noimg"})
+        assert r.status_code == 400 and 'id="wg-panel" open' in r.text
+        # Per-world background switch.
+        r = client.post("/worlds/genw/background", data={"background": "solar_system"})
+        assert r.status_code == 303
+        assert json.loads((mgr.worlds_dir / "genw" / "world.json").read_text())["background"] == "solar_system"
+        r = client.post("/worlds/genw/background", data={"background": "bad"})
+        assert r.status_code == 400
+        r = client.post("/worlds/nope/background", data={"background": "stars"})
+        assert r.status_code == 404
+        # Vehicle generator + duplicate overwrite guard.
+        r = client.post("/vehicles/generate", data={"name": "gencar", "mass_kg": "0.7"})
+        assert r.status_code == 303 and (mgr.vehicles_dir / "gencar.json").is_file()
+        r = client.post("/vehicles/generate", data={"name": "gencar", "mass_kg": "0.7"})
+        assert r.status_code == 400 and 'id="vehicle-gen-panel" open' in r.text
+
+        # Delete world / vehicle / envconfig entries (and not-found guards).
+        r = client.post("/worlds/demo/delete")
+        assert r.status_code == 303 and r.headers["location"] == "/worlds"
+        assert not (mgr.worlds_dir / "demo").exists()
+        assert client.get("/worlds/demo/track.png").status_code == 404
+        r = client.post("/worlds/demo/delete")
+        assert r.status_code == 404
+        r = client.post("/vehicles/demo_car/delete")
+        assert r.status_code == 303 and r.headers["location"] == "/vehicles"
+        assert not (mgr.vehicles_dir / "demo_car.json").exists()
+        r = client.post("/vehicles/demo_car/delete")
+        assert r.status_code == 404
+        r = client.post("/envconfigs/foggy/delete")
+        assert r.status_code == 303 and r.headers["location"] == "/envconfigs"
+        assert not (mgr.envconfigs_dir / "foggy.json").exists()
+        r = client.post("/envconfigs/foggy/delete")
+        assert r.status_code == 404

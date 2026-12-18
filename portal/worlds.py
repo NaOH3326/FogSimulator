@@ -13,6 +13,9 @@ from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
 
+from worker.qr import MAX_QR_CODES, MAX_QR_CONTENT_BYTES
+from worker.skybox import SKYBOX_THEMES
+
 from .validation import (
     ValidationError, check_finite, check_positive, is_finite, raise_if, valid_name,
 )
@@ -23,11 +26,16 @@ MAX_FOG_POLYS = 64
 MAX_FOG_VERTICES = 256
 MAX_TRACK_DIM = 4096
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+CIRCLE_OBSTACLES = ("barrel", "pedestrian")
+MOTION_MODES = ("loop", "patrol")
+MAX_MOTION_WAYPOINTS = 64
+MAX_PEDESTRIAN_MASS_KG = 20.0
+MAX_MOTION_SPEED_MPS = 2.0
 
 
 def _point_in_obstacle(ob: Dict[str, Any], x: float, y: float) -> bool:
     ox, oy = float(ob["x"]), float(ob["y"])
-    if ob.get("type") == "barrel":
+    if ob.get("type") in CIRCLE_OBSTACLES:
         r = float(ob["diameter_m"]) / 2.0
         return (x - ox) ** 2 + (y - oy) ** 2 <= r * r + 1e-12
     if ob.get("type") == "box":
@@ -42,7 +50,7 @@ def _point_in_obstacle(ob: Dict[str, Any], x: float, y: float) -> bool:
 
 def _obstacle_footprint_inside(ob: Dict[str, Any], W: float, H: float) -> bool:
     x, y = float(ob["x"]), float(ob["y"])
-    if ob.get("type") == "barrel":
+    if ob.get("type") in CIRCLE_OBSTACLES:
         r = float(ob["diameter_m"]) / 2.0
         return x - r >= -1e-9 and x + r <= W + 1e-9 and y - r >= -1e-9 and y + r <= H + 1e-9
     sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
@@ -86,6 +94,35 @@ def _convex_polygon(poly: Any) -> bool:
     return abs(area2) > 1e-9 and sign != 0
 
 
+def _validate_motion(errors: List[str], i: int, motion: Any,
+                     Wf: float, Hf: float) -> None:
+    if motion is None:
+        return
+    if not isinstance(motion, dict):
+        errors.append(f"obstacles[{i}].motion must be an object")
+        return
+    if motion.get("mode") not in MOTION_MODES:
+        errors.append(f"obstacles[{i}].motion.mode must be one of {list(MOTION_MODES)}")
+    speed = motion.get("speed_mps")
+    check_positive(errors, speed, f"obstacles[{i}].motion.speed_mps")
+    if is_finite(speed) and float(speed) > MAX_MOTION_SPEED_MPS:
+        errors.append(f"obstacles[{i}].motion.speed_mps must be <= {MAX_MOTION_SPEED_MPS}")
+    wps = motion.get("waypoints")
+    if not (isinstance(wps, list) and 2 <= len(wps) <= MAX_MOTION_WAYPOINTS):
+        errors.append(
+            f"obstacles[{i}].motion.waypoints must have 2..{MAX_MOTION_WAYPOINTS} points")
+        return
+    for j, pt in enumerate(wps):
+        bad = (not isinstance(pt, (list, tuple)) or len(pt) != 2
+               or not is_finite(pt[0]) or not is_finite(pt[1]))
+        if bad:
+            errors.append(f"obstacles[{i}].motion.waypoints[{j}] must be [x, y]")
+            continue
+        wx, wy = float(pt[0]), float(pt[1])
+        if Wf > 0 and Hf > 0 and not (0 <= wx <= Wf and 0 <= wy <= Hf):
+            errors.append(f"obstacles[{i}].motion.waypoints[{j}] must be inside the field")
+
+
 def validate_world_data(world: Any, name: Optional[str] = None,
                         directory: Optional[Path] = None) -> None:
     errors: List[str] = []
@@ -98,6 +135,10 @@ def validate_world_data(world: Any, name: Optional[str] = None,
         errors.append("id must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     elif name is not None and wid != name:
         errors.append("id must equal world name")
+    if "background" in world:
+        bg = world.get("background")
+        if not isinstance(bg, str) or bg not in SKYBOX_THEMES:
+            errors.append(f"background must be one of {list(SKYBOX_THEMES)}")
     track = world.get("track")
     if not isinstance(track, dict):
         errors.append("track must be an object")
@@ -149,22 +190,78 @@ def validate_world_data(world: Any, name: Optional[str] = None,
         if not _convex_polygon(poly):
             errors.append(f"fog_polygons[{i}] must be a convex polygon with >= 3 points")
 
+    qr_codes = world.get("qr_codes", []) or []
+    if not isinstance(qr_codes, list):
+        errors.append("qr_codes must be a list")
+        qr_codes = []
+    if len(qr_codes) > MAX_QR_CODES:
+        errors.append(f"too many qr_codes (max {MAX_QR_CODES})")
+    qr_ids = set()
+    for i, qr in enumerate(qr_codes):
+        if not isinstance(qr, dict):
+            errors.append(f"qr_codes[{i}] must be an object")
+            continue
+        qid = qr.get("id")
+        if not valid_name(qid):
+            errors.append(f"qr_codes[{i}].id must match ^[A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}$")
+        elif qid in qr_ids:
+            errors.append(f"qr_codes[{i}].id must be unique")
+        qr_ids.add(qid)
+        content = qr.get("content")
+        if not isinstance(content, str) or not content:
+            errors.append(f"qr_codes[{i}].content must be a non-empty string")
+        elif len(content.encode("utf-8")) > MAX_QR_CONTENT_BYTES:
+            errors.append(f"qr_codes[{i}].content exceeds {MAX_QR_CONTENT_BYTES} bytes")
+        check_finite(errors, qr.get("x"), f"qr_codes[{i}].x")
+        check_finite(errors, qr.get("y"), f"qr_codes[{i}].y")
+        check_positive(errors, qr.get("size_m"), f"qr_codes[{i}].size_m")
+        if is_finite(qr.get("size_m")) and float(qr["size_m"]) > 2.0:
+            errors.append(f"qr_codes[{i}].size_m must be <= 2.0")
+        check_positive(errors, qr.get("height_m"), f"qr_codes[{i}].height_m")
+        if is_finite(qr.get("height_m")) and float(qr["height_m"]) > 5.0:
+            errors.append(f"qr_codes[{i}].height_m must be <= 5.0")
+        check_finite(errors, qr.get("yaw_rad", 0.0), f"qr_codes[{i}].yaw_rad")
+        if (is_finite(qr.get("x")) and is_finite(qr.get("y")) and Wf > 0 and Hf > 0
+                and not any(e.startswith(f"qr_codes[{i}].") for e in errors)):
+            if not (0 <= float(qr["x"]) <= Wf and 0 <= float(qr["y"]) <= Hf):
+                errors.append(f"qr_codes[{i}] must be inside the field")
+
     obstacles = world.get("obstacles", []) or []
     if not isinstance(obstacles, list):
         errors.append("obstacles must be a list")
         obstacles = []
     if len(obstacles) > MAX_OBSTACLES:
         errors.append(f"too many obstacles (max {MAX_OBSTACLES})")
+    obstacle_ids = set()
     for i, ob in enumerate(obstacles):
         if not isinstance(ob, dict):
             errors.append(f"obstacles[{i}] must be an object")
             continue
         otype = ob.get("type")
+        oid = ob.get("id")
+        if oid is not None:
+            if not valid_name(oid):
+                errors.append(f"obstacles[{i}].id must match ^[A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}$")
+            elif oid in obstacle_ids:
+                errors.append(f"obstacles[{i}].id must be unique")
+            obstacle_ids.add(oid)
         check_finite(errors, ob.get("x"), f"obstacles[{i}].x")
         check_finite(errors, ob.get("y"), f"obstacles[{i}].y")
         if otype == "barrel":
             check_positive(errors, ob.get("diameter_m"), f"obstacles[{i}].diameter_m")
             check_positive(errors, ob.get("height_m"), f"obstacles[{i}].height_m")
+        elif otype == "pedestrian":
+            if oid is None:
+                errors.append(f"obstacles[{i}].id is required for pedestrian")
+            check_positive(errors, ob.get("diameter_m"), f"obstacles[{i}].diameter_m")
+            check_positive(errors, ob.get("height_m"), f"obstacles[{i}].height_m")
+            if "mass_kg" in ob:
+                check_positive(errors, ob.get("mass_kg"), f"obstacles[{i}].mass_kg")
+                if (is_finite(ob.get("mass_kg"))
+                        and float(ob["mass_kg"]) > MAX_PEDESTRIAN_MASS_KG):
+                    errors.append(
+                        f"obstacles[{i}].mass_kg must be <= {MAX_PEDESTRIAN_MASS_KG}")
+            _validate_motion(errors, i, ob.get("motion"), Wf, Hf)
         elif otype == "box":
             size = ob.get("size_m")
             if not (isinstance(size, list) and len(size) == 3):
@@ -174,8 +271,10 @@ def validate_world_data(world: Any, name: Optional[str] = None,
                     check_positive(errors, size[j], f"obstacles[{i}].size_m[{j}]")
             check_finite(errors, ob.get("yaw_rad", 0.0), f"obstacles[{i}].yaw_rad")
         else:
-            errors.append(f"obstacles[{i}].type must be 'barrel' or 'box'")
+            errors.append(f"obstacles[{i}].type must be 'barrel', 'box' or 'pedestrian'")
             continue
+        if "motion" in ob and ob.get("motion") is not None and otype != "pedestrian":
+            errors.append(f"obstacles[{i}].motion is only supported for pedestrian")
         if (is_finite(ob.get("x")) and is_finite(ob.get("y")) and Wf > 0 and Hf > 0
                 and not any(e.startswith(f"obstacles[{i}].") for e in errors)):
             if not _obstacle_footprint_inside(ob, Wf, Hf):
@@ -256,6 +355,47 @@ def upload_world(data_dir: Path, name: str, world_bytes: bytes, track_png_bytes:
     return dest
 
 
+def delete_world(data_dir: Path, name: str) -> None:
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    dest = Path(data_dir) / name
+    if not dest.is_dir():
+        raise ValidationError([f"world '{name}' not found"])
+    shutil.rmtree(dest)
+
+
+def set_world_background(data_dir: Path, name: str, theme: str) -> None:
+    """Atomically update ``background`` in an existing world.json."""
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    if theme not in SKYBOX_THEMES:
+        raise ValidationError([f"background must be one of {list(SKYBOX_THEMES)}"])
+    root = Path(data_dir)
+    dest = root / name
+    json_path = dest / "world.json"
+    if not json_path.is_file():
+        raise ValidationError([f"world '{name}' not found"])
+    try:
+        world = json.loads(json_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValidationError([f"world.json is not valid JSON: {exc}"])
+    if not isinstance(world, dict):
+        raise ValidationError(["world.json must be a JSON object"])
+    world["background"] = theme
+    validate_world_data(world, name=name, directory=dest)
+    tmp = dest / f".world.tmp-{uuid.uuid4().hex[:8]}"
+    tmp.write_text(json.dumps(world, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8")
+    try:
+        os.replace(tmp, json_path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def list_worlds(data_dir: Path) -> List[Dict[str, Any]]:
     root = Path(data_dir)
     out = []
@@ -264,15 +404,18 @@ def list_worlds(data_dir: Path) -> List[Dict[str, Any]]:
     for d in sorted(root.iterdir()):
         if not d.is_dir() or d.name.startswith("."):
             continue
-        item: Dict[str, Any] = {"name": d.name, "valid": True, "errors": [], "world": None}
+        item: Dict[str, Any] = {"name": d.name, "valid": True, "errors": [],
+                                "world": None, "background": "default"}
         try:
             world = validate_world_dir(d)
             item["world"] = world
+            item["background"] = str(world.get("background") or "default")
             tr = world.get("track", {})
             item["summary"] = {
                 "width_m": tr.get("width_m"), "height_m": tr.get("height_m"),
                 "obstacles": len(world.get("obstacles", []) or []),
                 "fog_polygons": len(tr.get("fog_polygons", []) or []),
+                "qr_codes": len(world.get("qr_codes", []) or []),
             }
         except ValidationError as exc:
             item["valid"] = False
@@ -331,7 +474,7 @@ def validate_vehicle_fits_world(world: Dict[str, Any], vehicle: Dict[str, Any]) 
             raise ValidationError(["vehicle footprint leaves the field at start"])
     for i, ob in enumerate(world.get("obstacles", []) or []):
         ox, oy = float(ob["x"]), float(ob["y"])
-        if ob.get("type") == "barrel":
+        if ob.get("type") in CIRCLE_OBSTACLES:
             r = float(ob["diameter_m"]) / 2.0
             if _circle_obb_overlap((ox, oy), r, (cx, cy), yaw, hx, hy):
                 raise ValidationError([f"vehicle footprint overlaps obstacles[{i}] at start"])

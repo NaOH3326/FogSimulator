@@ -14,6 +14,20 @@
 
 namespace fogsim {
 
+struct MotionPath {
+  std::string def_name;
+  std::string id;
+  std::string mode = "patrol";
+  double speed_mps = 0.8;
+  std::vector<std::pair<double, double>> waypoints;
+};
+
+struct PedestrianRef {
+  std::string def_name;
+  std::string id;
+  double radius = 0.2;
+};
+
 struct SceneConfig {
   std::string state_path;
   double start_x = 0.5, start_y = 2.0, start_yaw = 0.0;
@@ -61,6 +75,10 @@ struct SceneConfig {
   uint64_t env_seed = 0;
   std::array<double, 6> env_scale_error{{1, 1, 1, 1, 1, 1}};
   std::array<double, 6> env_bias_walk{{0, 0, 0, 0, 0, 0}};
+
+  // Dynamic pedestrians and their optional waypoint motion paths (freecam).
+  std::vector<PedestrianRef> pedestrians;
+  std::vector<MotionPath> motions;
 };
 
 inline std::string trim_line(const std::string& s) {
@@ -192,6 +210,30 @@ inline SceneConfig parse_scene(const std::string& path) {
           i += 7;
         } else {
           break;
+        }
+      }
+    } else if (key == "pedestrian") {
+      PedestrianRef pr;
+      if (t.size() >= 3) {
+        pr.def_name = t[1];
+        pr.id = t[2];
+        if (t.size() >= 4) pr.radius = tok_d(t, 3) * 0.5;
+        cfg.pedestrians.push_back(pr);
+      }
+    } else if (key == "motion") {
+      // motion <def> <id> <mode> <speed> <n> x0 y0 x1 y1 ...
+      if (t.size() >= 6) {
+        MotionPath mp;
+        mp.def_name = t[1];
+        mp.id = t[2];
+        mp.mode = t[3];
+        mp.speed_mps = tok_d(t, 4);
+        int n = tok_i(t, 5);
+        if (n >= 2 && t.size() >= static_cast<size_t>(6 + 2 * n)) {
+          for (int i = 0; i < n; ++i) {
+            mp.waypoints.emplace_back(tok_d(t, 6 + 2 * i), tok_d(t, 7 + 2 * i));
+          }
+          cfg.motions.push_back(std::move(mp));
         }
       }
     }

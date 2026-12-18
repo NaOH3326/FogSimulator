@@ -240,6 +240,15 @@ def upload_envconfig(data_dir: Path, name: str, content: bytes,
     return dest
 
 
+def delete_envconfig(data_dir: Path, name: str) -> None:
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    path = Path(data_dir) / f"{name}.json"
+    if not path.is_file():
+        raise ValidationError([f"envconfig '{name}' not found"])
+    path.unlink()
+
+
 def list_envconfigs(data_dir: Path) -> List[Dict[str, Any]]:
     root = Path(data_dir)
     out = []
@@ -249,30 +258,12 @@ def list_envconfigs(data_dir: Path) -> List[Dict[str, Any]]:
         if path.name.startswith("."):
             continue
         item: Dict[str, Any] = {"name": path.stem, "valid": True,
-                                "errors": [], "envconfig": None, "summary": None,
+                                "errors": [], "envconfig": None,
                                 "description": ""}
         try:
             env = validate_envconfig_file(path)
             item["envconfig"] = env
             item["description"] = env.get("description", "")
-            cam = env.get("camera", {})
-            imu = env.get("imu", {})
-            fog = env.get("fog", {})
-            light = env.get("lighting", {})
-            item["summary"] = {
-                "description": env.get("description", ""),
-                "seed": env.get("seed", 0),
-                "fog": bool(fog.get("enabled")),
-                "visibility_m": fog.get("visibility_m"),
-                "fog_type": fog.get("fog_type"),
-                "exposure_ev": float(light.get("exposure_ev", 0.0)) + float(cam.get("exposure_ev", 0.0)),
-                "camera_noise": cam.get("noise_gaussian_sigma"),
-                "camera_blur": cam.get("blur_sigma_px"),
-                "jpeg_quality_cap": cam.get("jpeg_quality_cap"),
-                "imu_noise": imu.get("extra_accel_noise"),
-                "imu_gyro_noise": imu.get("extra_gyro_noise"),
-                "dropout": (cam.get("dropout_prob") or imu.get("dropout_prob")),
-            }
         except ValidationError as exc:
             item["valid"] = False
             item["errors"] = exc.errors

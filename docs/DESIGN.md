@@ -405,6 +405,7 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 {
   "schema_version": 1,
   "id": "corridor_01",
+  "background": "stars",
   "track": {
     "image": "track.png",
     "width_m": 6.0,
@@ -415,7 +416,13 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
   },
   "obstacles": [
     { "id": "b1", "type": "barrel", "x": 2.35, "y": 1.55, "diameter_m": 0.30, "height_m": 0.50 },
-    { "id": "box1", "type": "box", "x": 4.1, "y": 2.6, "size_m": [0.4, 0.4, 0.5], "yaw_rad": 0.0 }
+    { "id": "box1", "type": "box", "x": 4.1, "y": 2.6, "size_m": [0.4, 0.4, 0.5], "yaw_rad": 0.0 },
+    { "id": "ped1", "type": "pedestrian", "x": 1.0, "y": 1.0, "diameter_m": 0.4, "height_m": 1.65,
+      "mass_kg": 0.5,
+      "motion": { "mode": "loop", "speed_mps": 0.8, "waypoints": [[1.0,1.0], [3.0,1.0], [3.0,3.0]] } }
+  ],
+  "qr_codes": [
+    { "id": "qr1", "content": "lap-01", "x": 4.5, "y": 1.5, "size_m": 0.25, "height_m": 0.25, "yaw_rad": 0.0 }
   ]
 }
 ```
@@ -430,14 +437,18 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 | `track.width_m/height_m` | ✓ | 真实世界尺寸（米） |
 | `track.start.{x,y,yaw_rad}` | ✓ | 起点位姿（2D 世界坐标 + 朝向） |
 | `track.finish` | 可选 | 终点（当前只存不用） |
-| `track.fog_polygons` | 可选 | 雾区**凸多边形**列表（顶点 ≥ 3；校验凸性；无则无雾） |
-| `obstacles[]` | 可选 | 静态障碍：`barrel`（`diameter_m`、`height_m`）/ `box`（`size_m:[x,y,z]`、`yaw_rad`）；位置 `x,y`；OSD 仅用 2D 轮廓（圆/旋转矩形），高度只用于 3D 渲染与物理 |
+| `background` | 可选 | 天空背景主题：`default`（缺省，envconfig `sky_color` 渐变）/ `stars` / `solar_system` |
+| `track.fog_polygons` | 可选 | 雾区**凸多边形**列表（顶点 ≥ 3；校验凸性；无则无雾）；相机地面点落入即整帧纯白（能见度 0） |
+| `obstacles[]` | 可选 | 障碍：`barrel`（`diameter_m`、`height_m`）/ `box`（`size_m:[x,y,z]`、`yaw_rad`）/ `pedestrian`（`id` 必填、`diameter_m`、`height_m`、`mass_kg` 默认 0.5，可选 `motion`）；位置 `x,y`；障碍 `id` 需唯一 |
+| `obstacles[].motion` | 可选（仅 pedestrian） | `{mode: loop\|patrol, speed_mps ∈ (0,2], waypoints: [[x,y],…] (2..64 个且在场内)}`；行走/碰撞逻辑由 freecam Supervisor 驱动 |
+| `qr_codes[]` | 可选 | 二维码标牌：`id`（唯一）、`content`（非空、≤300 字节）、`x/y`（场内）、`size_m`（0.02..2）、`height_m`（0.02..5，牌中心离地）、`yaw_rad`；最多 64 个 |
 
 **world 校验规则**（启动会话与上传时执行，失败给明确原因）：
 
 - 所有数为有限数；`width_m/height_m ∈ (0, 200]`（米）；`start` 点在场地界内且不在任何障碍 2D 轮廓内；障碍 2D 轮廓（圆 / 旋转矩形全部顶点）在场地界内；障碍数 ≤ 200
 - **会话启动时**再用所选 vehicle 的 2D 占位（底盘矩形 + 4 轮）检查整车不与障碍重叠（world 单独校验时无 vehicle，只查 `start` 点）
 - `fog_polygons` 每个 ≥ 3 点、**凸**（同向叉积且面积>0）；单个顶点数 ≤ 256；多边形数 ≤ 64
+- `background` 若存在必须属于 `default/stars/solar_system`；`qr_codes` 校验 id 唯一/content 长度/尺寸/场内；pedestrian 需唯一 `id`，`mass_kg ∈ (0,20]`，`motion` 仅 pedestrian 允许且符合 mode/speed/waypoints 约束
 - `id` 与目录名一致；`track.image == "track.png"` 且文件存在、可被 OpenCV 读取（`img_w,img_h ∈ [1,4096]`）
 - 上传 name 匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`（无前导点，故不可能为 `.`/`..`；正则不含 `/`）；同名需 `overwrite=1` 才允许覆盖；**写临时目录后原子 rename**；单文件 ≤ 10MiB
 
@@ -535,12 +546,15 @@ GET_IMU                             : 11 00 00 00  00 00 00 00
 | `/s/<token>/cam.mjpg` | GET | **MJPEG 拉流**（processed 相机帧；无新帧/暂停不发数据） |
 | `/s/<token>/free.mjpg` | GET | MJPEG 拉流（freecam 帧） |
 | `/s/<token>/session.json` | GET | `{host, api_port, token, world, vehicle, status}`；`host` = `FOGSIM_PUBLIC_HOST`（仅主机名）或请求 `Host` **去掉 `:port`** 部分；`api_port` 单列 |
-| `/s/<token>/logs/<name>` | GET | 下载 `worker.log` / `webots.log`（白名单 name；需登录，活跃会话或保留期内可读） |
-| `/worlds` | GET | 世界列表：id、校验状态（✓/✗原因）、缩略图、障碍数、起点/雾区摘要；上传表单 |
+| `/s/<token>/logs/<name>` | GET | 下载 `worker.log` / `webots.log` / `events.log`（白名单 name；需登录，活跃会话或保留期内可读） |
+| `/worlds` | GET | 世界列表（缩略图/尺寸/障碍数/QR 数/背景下拉/删除）；折叠的「生成 World」（图像底图+画布编辑器、快速形状）、「上传 World」面板 |
 | `/worlds/upload` | POST | multipart：name + track.png + world.json + overwrite → 校验 → 写临时目录原子 rename 到 `/data/worlds/<name>/` |
+| `/worlds/generate` | POST | `mode=image`：multipart 底图图片 + width_m/height_m/background/world_meta(JSON: start/obstacles/fog_polygons/qr_codes) → 图片规范化（≤4096）→ `upload_world`；`mode=shape`：name/width_m/height_m/shape/lane_width_m/background → 程序化生成 oval/stadium 赛道 + world.json |
+| `/worlds/{name}/background` | POST | 表单 `background` → 原子更新已有 `world.json` 的 background 主题 |
 | `/worlds/<name>/track.png` | GET | 世界赛道缩略图（需登录） |
-| `/vehicles` | GET | 车辆列表：id、校验状态、摘要（cam/physics）；上传表单 |
+| `/vehicles` | GET | 车辆列表（cam/physics 摘要/删除）；折叠的「生成 Vehicle」（几何/物理/执行器/相机参数）、「上传 Vehicle」面板 |
 | `/vehicles/upload` | POST | multipart：name + vehicle.json + overwrite → 校验 → 写临时文件原子 rename 到 `/data/vehicles/<name>.json` |
+| `/vehicles/generate` | POST | 表单参数（预填 demo_car 默认值）→ 组装 vehicle.json → `validate_vehicle_data` → `upload_vehicle` |
 | `/static/*` | GET | css/js（含本地 `htmx.min.js`） |
 | TCP `:31000` | — | API 网关（§5、§8.5），非 HTTP |
 
@@ -634,7 +648,9 @@ CREATE UNIQUE INDEX idx_active_token ON sessions(token)
   - 后轮：两 `HingeJoint`（`axis 0 0 1` 横向轴）+ `RotationalMotor wheel_rl/rr`（速度控制）
   - 4 轮端 Solid：`translation = 轮心 (anchor)`、`physics Physics { density -1 mass wheel_mass_kg }`、`boundingObject Cylinder { height wheel_width_m radius wheel_radius_m }`、视觉 `Shape Cylinder`。**Webots `Cylinder` 中轴默认就是本地 Z（无需旋转）**；`maxVelocity = max_speed/wheel_radius*1.2`，`maxTorque 0.5`（粗刚体，避免翻车）；前进目标角速度 `-v/r`
   - 几何放置见 §6.1；轮贴地/转动符号/方向由 P0 单测与实测锁定
-- **障碍**：静态 `Solid`（无 Physics）+ 视觉/`boundingObject`（Cylinder/Box）+ 简单颜色；坐标来自会话 `world.json`。barrel 的 `Cylinder` 中轴为局部 +Z，需在 Solid 上 `rotation 1 0 0 -1.5708` 立起（Box 已按 `(sx, height, sy)` 映射且 yaw 绕 +Y 无需额外旋转）
+- **障碍**：均带唯一 `DEF OBSTACLE_<id>`（`obstacle_def_names` 做安全字符与去重）；barrel/box 为静态 `Solid`（无 Physics）+ 视觉/`boundingObject`（Cylinder/Box）+ 简单颜色；barrel 的 `Cylinder` 中轴为局部 +Z，需在 Solid 上 `rotation 1 0 0 -1.5708` 立起（Box 已按 `(sx, height, sy)` 映射且 yaw 绕 +Y 无需额外旋转）。`pedestrian` 为带 `Physics { density -1 mass mass_kg }` 的动态 `Solid`：人形视觉（安全背心/头部/四肢）+ 站立 `boundingObject Pose { rotation Rx(-90°) children [ Cylinder { height h radius d/2 } ] }`；静止行人保持物理稳定，带 `motion` 的行人由 freecam 逐帧驱动（见 §9.3.2），`scene.txt` 追加 `pedestrian <DEF> <id> <diameter_m>` 与 `motion <DEF> <id> <mode> <speed> <n> x y ...` 行
+- **二维码标牌**：`worldgen` 调用 `worker/qr.py`（`cv2.QRCodeEncoder_create`）在 `<sid>/worlds/qr/<id>.png` 生成 512×512 PNG（4 模块静区），在每个 `qr_codes` 位置放置竖直薄板 `Solid`（`PBRAppearance { baseColorMap ImageTexture }`，`Box { size size size 0.006 }`，`translation (x, height_m, -y)`、绕 Y yaw；下方可选细支柱）；纯视觉无 `boundingObject`
+- **天空背景**：`background != default` 时调用 `worker/skybox.py::ensure_skybox` 在 `<sid>/worlds/skybox/` 生成六面 512×512 PNG（stars/solar_system 程序化确定性合成），`Background` 节点追加 `back/bottom/front/left/right/topUrl` 绝对路径；`default` 仅保留 envconfig 的 `skyColor`
 - **自由相机**：`DEF FREECAM Robot { name "freecam_robot" supervisor TRUE controller "freecam" controllerArgs ["<sid_dir>"] children [ Camera { name "viewcam" width 640 height 360 fieldOfView 1.047 near 0.05 far 120 } ] }`（Robot `name` 必须与 CAR 不同，否则 Webots 拒绝第二个控制器连接；分辨率/采样步数默认 640×360 / 每 3 步）。初始/运行时朝向由 look-at 生成：列 `[f, left, up]`，`left=normalize(world_up×f)`、`up=f×left`（与 C++ `look_at_rotation`、Python `look_at_axis_angle` 单测一致）
 - 生成后复制 `controllers/car_bridge/car_bridge`、`controllers/freecam/freecam`（镜像内已编译二进制；或符号链接）；webots 以 `cwd=<sid>` 启动 `worlds/world.wbt`
 - scene.txt 与 worlds/world.wbt 由同一份合并配置生成，避免两处不一致
@@ -671,9 +687,10 @@ CREATE UNIQUE INDEX idx_active_token ON sessions(token)
      - 重复/连点幂等（level 语义）
    - 读相机状态（`cam_seq` 变化或首次）→ 由 target/distance/azimuth/elevation 计算 self 的 translation/rotation 字段（look-at 旋转）→ 相机渲染（elevation/distance 在 portal 镜像 clamp [5°,85°]/[0.3,50]，freecam 兜底 clamp）
    - 每 `sample_steps` 步：读 viewcam 图 → 转 RGB888 → 写 freecam 帧槽（seq/ts/valid）
-4. `wb_robot_step` 返回 -1 → 退出
+4. **行人（动态障碍）**：启动时按 `scene.txt` 的 `pedestrian/motion` 解析 `DEF OBSTACLE_<id>` 节点与 waypoint 路径；每个正常运行步按 `wb_robot_get_time()` 计算弧长位置（`loop` 循环/`patrol` 往返），写 `translation=(x,y_center,−y)` 与绕 Y 朝向并 `set_velocity` 清零（暂停时仿真时间冻结自动停住）。每步用 CAR 位置/速度与行人圆（半径 = d/2 + 车体包围圆）判定碰撞：命中后给行人 `set_velocity` 冲量（车速度×1.2 + 向上 0.55 m/s + 角速度，静止时沿远离车方向小推力）、停止覆写位姿、由 Webots `Physics` 完成击倒/翻滚/滑行，并写 `<sid>/events.log`（`<ISO时间> collision obstacle=<id> car_speed=<m/s> pos=<x>,<y>`）同时打印 stderr。`reset_epoch` 复位所有行人位姿/速度/hit 标志
+5. `wb_robot_step` 返回 -1 → 退出
 
-（reset 由 `reset_epoch` 驱动：freecam 立即复位位姿；car_bridge 在下一次正常运行步清模型/基线/seq/valid；worker 后处理按 raw `epoch` 刷新 processed 槽 —— 暂停中 `sim_state` 保持 paused，API 侧 reset 在恢复后第一步生效）
+（reset 由 `reset_epoch` 驱动：freecam 立即复位位姿与行人；car_bridge 在下一次正常运行步清模型/基线/seq/valid；worker 后处理按 raw `epoch` 刷新 processed 槽 —— 暂停中 `sim_state` 保持 paused，API 侧 reset 在恢复后第一步生效）
 
 ### 9.4 scene.txt（world + vehicle 合并导出的 C++ 可读扁平格式，示意）
 
@@ -690,6 +707,9 @@ freecam 640 360 3                # w h sample_steps
 imu_noise 0.02 0.005 0 0 0 0 0 0 # accel sigma, gyro sigma, bias[6] (contract frame)
 imu_seed 12345
 fogpoly 4 3.0 1.0 5.0 1.0 5.0 3.0 3.0 3.0
+obstacle pedestrian 1.0 2.0 0.40 1.65
+pedestrian OBSTACLE_ped1 ped1 0.40
+motion OBSTACLE_ped1 ped1 loop 0.8 3 1.0 2.0 2.0 2.0 2.0 3.0
 obstacle barrel 2.35 1.55 0.30 0.50
 obstacle box 4.1 2.6 0.4 0.4 0.5 0.0
 osd 0 1.5 60 255 0 0
@@ -744,7 +764,7 @@ osd 0 1.5 60 255 0 0
 
 ## 10. 客户端 SDK
 
-### 10.1 `client/fogsim_client.h`（单头 C99，header-only、POSIX、零依赖，目标板可直接用）
+### 10.1 `user/fogsim_api.h`（单头 C99，header-only、POSIX、零依赖，目标板可直接用）
 
 ```c
 #ifndef FOGSIM_CLIENT_H
@@ -794,15 +814,15 @@ int  fogsim_get_imu(fogsim_client* c, fogsim_imu* imu);
 
 - token 来源：调用方在启动算法前从会话页 / `session.json` 取得并传入（示例 `./line_follow <host> 31000 <token>` 或 `--session session.json`）；固定端口下无需为每个会话重编译。
 
-### 10.2 `client/fogsim_client.py`
+### 10.2 `user/fogsim_api.py`
 
 镜像同接口的 class（标准库 `socket`+`struct`），`connect(host, port, token)`，供测试/桌面联调。
 
 ### 10.3 示例
 
-- `client/examples/line_follow.c`：连接（host/port/token；遇 `NOT_READY` 重试连接）→ 循环（~30Hz 节拍，按 `seq` 判新帧）：`get_framebuffer` → 取图像下半部灰度 → 阈值二值化 → 质心列与图像中心误差 → 比例映射 `servo_deg`；`set_motorspeed(0.5, 0.5)` 常速；Ctrl-C 发停车指令（servo=0, motorspeed=0）
-- `client/examples/line_follow.py`：同上 Python
-- `client/README.md`：编译 `gcc -O2 -o line_follow line_follow.c`；用法 `./line_follow <host> <port> <token>`
+- `user/examples/line_follow.c`：连接（host/port/token；遇 `NOT_READY` 重试连接）→ 循环（~30Hz 节拍，按 `seq` 判新帧）：`get_framebuffer` → 取图像下半部灰度 → 阈值二值化 → 质心列与图像中心误差 → 比例映射 `servo_deg`；`set_motorspeed(0.5, 0.5)` 常速；Ctrl-C 发停车指令（servo=0, motorspeed=0）
+- `user/examples/line_follow.py`：同上 Python
+- `user/README.md`：编译 `gcc -O2 -o line_follow line_follow.c`；用法 `./line_follow <host> <port> <token>`
 
 ## 11. Docker 与部署
 
@@ -841,7 +861,7 @@ CMD ["uvicorn", "portal.app:app", "--host", "0.0.0.0", "--port", "8000", "--time
 - `requirements.txt` 锁定精确版本（fastapi / uvicorn[standard] / jinja2 / python-multipart / opencv-python-headless / numpy / itsdangerous / pytest / httpx）
 - controller 编译：`g++ -std=c++17 -O2 -I$WEBOTS_HOME/include/controller/c -L$WEBOTS_HOME/lib/controller -lController ...`（Supervisor 同库；P0 核实运行时 `LD_LIBRARY_PATH`/rpath 或 `/usr/local/webots/lib/controller` 能找到 `libController`）；输出到 `/app/controllers/car_bridge/car_bridge`、`/app/controllers/freecam/freecam`（worldgen 复制进会话目录）
 - Webots tarball 依赖以 P0 在容器里实测为准（可能补 `libxkbcommon`、`libgl1` 等）
-- 镜像内带 `worlds_sample/`、`vehicles_sample/`；首次启动若 `/data/worlds`、`/data/vehicles` 为空则复制过去
+- 镜像内带 `samples/`（worlds/vehicles/envconfigs）；首次启动把缺失的内置样例复制到 `/data`
 - **测试依赖（pytest/httpx）装在镜像里**，`docker compose exec fogsim pytest` 一条命令跑全部
 - 容器默认 root 会在 bind mount 上生成 root 属主文件（`./data`）；文档说明或按需配 user/umask（首版按 root 运行即可）
 
@@ -911,7 +931,7 @@ fogsim/
 ├─ compose.yaml
 ├─ .dockerignore
 ├─ requirements.txt             # 锁精确版本
-├─ DESIGN.md                    # 本文档
+├─ docs/DESIGN.md               # 本文档
 ├─ docker/
 │  ├─ Dockerfile
 │  ├─ build_controllers.sh
@@ -923,29 +943,32 @@ fogsim/
 │  ├─ sessions.py               # 生命周期：DB/状态机/spawn/监视/清理/reconcile
 │  ├─ gateway.py                # 固定 31000 TCP 网关：HELLO(token)/4 API/state.bin 读写
 │  ├─ buffers.py                # state.bin mmap 封装（C++ ABI 的 Python 镜像、seqlock、epoch/valid）
-│  ├─ worlds.py                 # world 校验 + 上传（凸性/上限/原子 rename）
+│  ├─ worlds.py                 # world 校验 + 上传 + 背景切换（凸性/上限/原子 rename/行人/QR）
 │  ├─ vehicles.py               # vehicle 校验 + 上传
-│  ├─ templates/{login,index,session,worlds,vehicles}.html
-│  └─ static/{app.js, style.css, htmx.min.js}
+│  ├─ generators.py             # 图像/形状 World 生成器 + Vehicle 生成器
+│  ├─ templates/{login,index,session,worlds,vehicles,envconfigs}.html
+│  └─ static/{app.js, envconfig.js, worldgen.js, style.css, htmx.min.js}
 ├─ worker/
 │  ├─ __init__.py
 │  ├─ session.py                # worker_main：state.bin(dev/shm)/worldgen/Xvfb/webots/监督/stop
 │  ├─ worldgen.py               # world.json+vehicle.json+track.png → worlds/world.wbt + scene.txt
-│  ├─ postproc.py               # BGRA→RGB888、白雾（凸多边形）、OSD、processed 槽（epoch/valid）
+│  ├─ skybox.py                 # 程序化 stars/solar_system cubemap
+│  ├─ qr.py                     # cv2 QR 编码 PNG
+│  ├─ postproc.py               # BGRA→RGB888、白雾区、envconfig 扰动、processed 槽（epoch/valid）
 │  └─ state.py                  # state.bin Python 镜像（读写、ABI 常量、测试 reader）
 ├─ controllers/
 │  ├─ car_bridge/main.cpp       # 采样/执行器模型/raw 帧/IMU/pose/reset_epoch（零网络）
 │  ├─ freecam/main.cpp          # Supervisor 自由相机 + desired_paused/reset_epoch（零网络）
 │  └─ common/{state_buffer.h, frames.hpp, scene_text.hpp, models.hpp, protocol.h}
-├─ client/
-│  ├─ fogsim_client.h           # 单头 C99 header-only（含 HELLO(token) + 错误码枚举）
-│  ├─ fogsim_client.py
-│  ├─ examples/{line_follow.c, line_follow.py}
+├─ user/
+│  ├─ fogsim_api.h / fogsim_api.py
+│  ├─ fogsim_jpeg.h / stb_image.h
+│  ├─ examples/{line_follow.c, line_follow.py, lap_demo.c, lap_demo.py, national2025_route.h}
 │  └─ README.md
-├─ worlds_sample/
-│  └─ demo/{world.json, track.png}
-├─ vehicles_sample/
-│  └─ demo_car.json
+├─ samples/
+│  ├─ worlds/national2025/{world.json, track.png, route.json}
+│  ├─ vehicles/demo_car.json
+│  └─ envconfigs/foggy_demo.json
 ├─ tests/
 │  ├─ conftest.py
 │  ├─ test_protocol.py          # HELLO/ERROR/边界/错误码
@@ -1073,10 +1096,10 @@ fogsim/
 
 ### 18.1 真实相机原则与视频管线
 
-- **核心原则**：服务器不返回真实摄像头不会返回的东西。`GET_FB` 只返回真实相机 JPEG，不含 OSD 红点、`fog_polygons` 整帧涂白、pose/真值/模拟器叠层。
+- **核心原则**：服务器不返回真实摄像头不会返回的东西。`GET_FB` 只返回真实相机 JPEG，不含 OSD 红点、pose/真值/模拟器叠层；`fog_polygons` 在 v2.2 起作为「能见度 0」白雾重新生效（相机地面点落入多边形 → 整帧纯白 `(255,255,255)`，在扰动前直接返回，Free View 不受影响）。
 - 管线：
   `Webots Camera（BGRA，默认 1280×720）→ envconfig 相机/光照扰动 → 真实相机 RGB（processed 槽，Web Camera View 用，MJPEG q88 + 缓存）→ cam_init resize/灰度/JPEG（受 envconfig jpeg_quality_cap 限制）→ fb 槽（JPEG）→ GET_FB`。
-- 旧 `track.fog_polygons` 与 `vehicle.osd` **废弃**：校验仍兼容旧文件，但不再进入相机/API/Web Camera View；相关 legacy 投影/雾函数仅保留供测试参考。envconfig 雾在 worker 相机后处理按深度施加，Webots 世界不再放全局 `Fog` 节点（避免 Free View 被雾遮挡，见 §18.9）。
+- `vehicle.osd` 仍**废弃**（校验兼容旧文件但不进入相机/API/Web Camera View）；`track.fog_polygons` 语义见 §18.10（白雾生效）。envconfig 雾在 worker 相机后处理按深度施加，Webots 世界不再放全局 `Fog` 节点（避免 Free View 被雾遮挡，见 §18.9）。
 - Free View 默认 1280×720，仅 Web 观战 UI 使用，不通过 API 暴露。
 - Web MJPEG 质量 `FOGSIM_MJPEG_QUALITY` 默认 88（范围 1..100），相机视图再与 session envconfig 的 `camera.jpeg_quality_cap` 取较小值；有界 LRU JPEG 缓存 key=`(sid, view, epoch, seq, quality)`（最多 128 帧）；`main.wide` 最大宽度 1280px 避免放大。
 - 会话页新增第三视图 **下位机回传 / Algo View**（`#algo-view`），前端每 300ms 轮询 `/s/<token>/user/state` 切换 NO SIGNAL 遮罩与状态信息。
@@ -1117,12 +1140,12 @@ fogsim/
 - **NO SIGNAL 规则**：`has_signal = connected && last_push != null && age_ms ≤ timeout_ms && user 槽有效`；`timeout_ms = FOGSIM_ALGO_TIMEOUT_MS`（默认 1000，最小 50）；未推、超时、断连均 false；恢复推流后自动 true。Web 端仅用文本/遮罩，服务端不生成占位图。
 - **接口**：`GET /s/<token>/user.mjpg`（user 槽 JPEG 原样透传，按 `(epoch, seq)` 去重）；`GET /s/<token>/user/state`（JSON：`has_signal, connected, age_ms, timeout_ms, fps, seq, width, height, mode, quality`）；`cam.mjpg`/`free.mjpg` 使用缓存编码；`session.json` 追加 `envconfig`、`renderer`、`renderer_note`。
 - 错误文本新增 `BAD_CONFIG`(-1009)、`BAD_IMAGE`(-1010)；客户端映射表同步。
-- **SDK**：新增 `user/fogsim_api.h`（C99 单头、POSIX、零依赖）、`user/fogsim_api.py`（标准库）、`user/stb_image.h`、`user/README.md`。`client/fogsim_client.h` 仅 `#include "../user/fogsim_api.h"` 并保留 `fogsim_client/fogsim_fb_meta/fogsim_connect/fogsim_get_framebuffer` 兼容别名；`client/fogsim_client.py` 转发 `user.fogsim_api`。示例 `line_follow.c`（stb_image 解码 JPEG，`-lm`）、`line_follow.py`（cv2 解码 + 可选 PUT_PROC 二值图回传）、`lap_demo.py`（cam_init 640×360 + cv2 解码）已迁移。
+- **SDK**：`user/fogsim_api.h`（C99 单头、POSIX、零依赖）、`user/fogsim_api.py`（标准库）、`user/stb_image.h`、`user/fogsim_jpeg.h`、`user/README.md`。示例收口在 `user/examples/`：`line_follow.c`（stb_image 解码 JPEG，`-lm`）、`line_follow.py`（cv2 解码 + 可选 PUT_PROC 二值图回传）、`lap_demo.c` / `lap_demo.py`。
 
 
 ### 18.4 envconfig（环境/传感器扰动，默认理想世界）
 
-- 位置：`data/envconfigs/<name>.json`；`portal/envconfigs.py` 提供校验/原子上传/列表；Web **`/envconfigs`** 管理页；首页启动表单可选 Envconfig（空 = 内置 ideal）。会话目录写解析后的 `envconfig.json` 快照，DB/`session.json` 记录名称；`seed_samples` 会补全 `envconfigs_sample/`（含 `foggy_demo.json`）。
+- 位置：`data/envconfigs/<name>.json`；`portal/envconfigs.py` 提供校验/原子上传/列表；Web **`/envconfigs`** 管理页；首页启动表单可选 Envconfig（空 = 内置 ideal）。会话目录写解析后的 `envconfig.json` 快照，DB/`session.json` 记录名称；`seed_samples` 会补全 `samples/envconfigs/`（含 `foggy_demo.json`）。
 - 核心实现：`worker/envconfig.py`（单一真源）：`IDEAL` 默认、`validate_envconfig(data, name)` 严格校验（未知字段报错、类型/范围/长度/枚举）、`resolve_envconfig(partial)` 合并默认、`ideal_envconfig()`。
 - Schema v1（全部可选，缺省=0/关闭）：
   - 根：`schema_version=1`、`id`(与文件名一致)、`description`、`seed`(int≥0)
@@ -1169,6 +1192,16 @@ fogsim/
 ### 18.9 v1.5 小修（自由视图雾 / 扰动编辑页 / 车辆外观与阿克曼 / Algo View 框）
 
 - **Free View 不受雾影响**：从 WBT 移除所有 Webots `Fog` 节点；envconfig `fog` 改由 `worker/postproc.py::apply_camera_fog` 在车载相机管线施加（射线-地面深度、三种 fog_type、降低分辨率估算后插值，近地清晰/远景雾色）；`processed`/`fb` 有雾，`free` 槽保持原图。
-- **`/envconfigs` 可视化扰动编辑器**：`portal/envconfigs.py::BUILDER_SECTIONS` 声明式 schema（fog/lighting/camera/imu 全部字段）；页面为每个数值字段渲染滑条 + 数字框（`portal/static/envconfig.js` 双向同步），支持载入已有 Envconfig（含内置 `foggy_demo`）、Ideal 重置、实时 JSON 预览；`POST /envconfigs/create` 解析表单（缺省字段填 ideal）、校验并原子保存，保留原 JSON 上传。当前端到端跑圈测试用例仍为 `client/examples/lap_demo.py`（national2025 + demo_car；可选 `foggy_demo` 扰动预设）。
+- **`/envconfigs` 可视化扰动编辑器**：`portal/envconfigs.py::BUILDER_SECTIONS` 声明式 schema（fog/lighting/camera/imu 全部字段）；页面为每个数值字段渲染滑条 + 数字框（`portal/static/envconfig.js` 双向同步），支持载入已有 Envconfig（含内置 `foggy_demo`）、Ideal 重置、实时 JSON 预览；`POST /envconfigs/create` 解析表单（缺省字段填 ideal）、校验并原子保存，保留原 JSON 上传。当前端到端跑圈测试用例仍为 `user/examples/lap_demo.py`（national2025 + demo_car；可选 `foggy_demo` 扰动预设）。
 - **科技感车体与阿克曼转向**：`worker/worldgen.py` 为新外观（金属蓝壳/玻璃座舱/青色 LED/车顶 LiDAR/尾翼/相机吊舱/金属轮辋+霓虹轮毂+辐条），仅视觉几何，不改碰撞/质量；`models.hpp::ackermann_angles` 用中心转角、轴距 `wheelbase_m`、轮距 `track_width_m` 计算左右前轮角（内轮更大，逐轮按 `steering_limit_rad` 限幅），`scene.txt` motor 行新增 `wheelbase/track`，`car_bridge` 分别驱动 `steer_l/steer_r`。
 - **Algo View 视频框位**：`.algo-stage` 固定 16:9、带边框与圆角并始终占位；图像绝对定位 `object-fit: contain`；NO SIGNAL 叠层 `inset:0` 居中显示，不再因无流/图片未加载而塌陷、文字叠在一起。
+
+### 18.10 v2.2 增补（生成器 / 天空盒 / 行人 / 二维码 / 白雾 / 折叠 UI）
+
+- **生成器**：新增 `portal/generators.py`、`portal/static/worldgen.js`、路由 `POST /worlds/generate`、`POST /vehicles/generate`、`POST /worlds/{name}/background`。World 图像模式：上传底图 + 现实 `width_m/height_m`，前端画布放置起点/障碍/行人路径/凸雾区/二维码，提交 `world_meta` JSON；后端 `normalize_track_image`（≤4096 px、16bit/alpha 规范化、转 PNG）后复用 `upload_world`。形状模式生成 oval/stadium 灰度赛道。Vehicle 生成组装 JSON 后复用 `validate_vehicle_data`/`upload_vehicle`。
+- **天空盒**：`worker/skybox.py` 程序化生成六面 512×512 cubemap；`world.json.background` 支持 `default/stars/solar_system`；`worldgen` 写 `Background.{back,bottom,front,left,right,top}Url`；Worlds 页背景下拉切换。
+- **行人**：`worker/worldgen.py::_pedestrian_solid` 生成带 `Physics` 的 `DEF OBSTACLE_<id>` Solid；`scene_text.hpp` 解析 `pedestrian/motion`；`freecam` 行走 + 碰撞释放 + 冲量撞飞 + `events.log`；会话创建/worker 启动时创建空 `events.log`，portal 日志白名单与 session 页新增 `events.log` 链接。
+- **二维码**：`worker/qr.py`（`cv2.QRCodeEncoder_create` + 静区 + 512px 缩放）；`worldgen` 写 `<sid>/worlds/qr/<id>.png` 并生成竖直标牌 Solid。
+- **白雾**：`worker/postproc.py::process_raw_frame` 开头检测相机地面点是否在 `fog_polygons` 内，命中直接返回纯白帧（跳过全局雾/扰动，开销 O(顶点数)）；`test_osd_projection.py` 已按新语义更新。
+- **折叠 UI**：`/envconfigs` Builder 与 JSON 上传、`/worlds` 生成（图像/形状）与上传、`/vehicles` 生成与上传全部包进默认收起的 `details.collapsible`；`envconfig.js` 载入预设时自动展开 Builder；错误时对应面板自动 `open`。
+- **测试**：新增 `tests/test_generators.py`、`tests/test_skybox.py`；扩展 `test_worldgen.py`（行人/QR/天空盒/默认背景）、`test_validators.py`（background/pedestrian/motion/qr）、`test_app.py`（生成/换背景/折叠/events.log）、`test_lifecycle.py`（events.log 快照）。

@@ -35,7 +35,7 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
    - **Free View**（1280×720）：自由相机。左键拖动环绕、右键拖动平移、滚轮缩放；**不受 envconfig 雾影响**，拉远/调试始终清晰。
    - **Camera View**（1280×720）：真实车载相机画面（`GET_FB` JPEG 同源，不含 OSD/白雾块；envconfig 雾/相机扰动在 worker 后处理施加，光照/天空走 Webots 物理渲染）。
    - **下位机回传 / Algo View**：固定 16:9 带边框视频框位，下位机可选 `PUT_PROC` 推回的 JPEG（二值化/搜线等调试图）；未推、停止推流超过 `FOGSIM_ALGO_TIMEOUT_MS` 或断连时框内居中显示 **NO SIGNAL**，服务器不伪造占位图。
-4. 会话操作：`Pause` / `Resume` / `Reset`（车辆复位到起点，清空 FB/回传槽）/ `Stop`。会话列表支持删除：终态记录显示 **Delete**（含日志/目录清理），活跃会话需 **Stop & Delete**；还有 **Clear finished** 批量清理。日志：`worker.log`、`webots.log`，会话信息：`session.json`。
+4. 会话操作：`Pause` / `Resume` / `Reset`（车辆复位到起点，清空 FB/回传槽）/ `Stop`。会话列表支持删除：终态记录显示 **Delete**（含日志/目录清理），活跃会话需 **Stop & Delete**；还有 **Clear finished** 批量清理。日志：`worker.log`、`webots.log`、`events.log`（行人碰撞事件），会话信息：`session.json`。
 
 常用环境变量（`compose.yaml`）：
 
@@ -66,40 +66,36 @@ data/
 /dev/shm/fogsim/<sid>/state.bin   # tmpfs 共享状态缓冲区（ABI v2，~24MB/会话）
 ```
 
-首次启动会自动从 `worlds_sample/`、`vehicles_sample/`、`envconfigs_sample/` 补全缺失的内置样例（不会覆盖同名自定义文件；样例 `foggy_demo` 演示雾/光照/相机/IMU 扰动）。
+首次启动会自动从 `samples/`（`worlds/`、`vehicles/`、`envconfigs/`）补全缺失的内置样例（不覆盖同名已有文件；样例 `foggy_demo` 演示雾/光照/相机/IMU 扰动）。
 
 ---
 
 ## 2. 内置赛道与车辆
 
-### 2.1 `demo`
-
-最小示例：6.0 m × 4.0 m 直线/弯道，带两个障碍物，适合快速验证接口；旧 `track.fog_polygons` 字段保留仅为兼容旧文件，不再产生相机白块（雾请用 envconfig）。
-
-### 2.2 `national2025`（2025 完全模型组预赛完整赛道）
+### 2.1 `national2025`（2025 完全模型组预赛完整赛道）
 
 - 尺寸：场地与路面外沿严格按 `7.416 m × 5.235 m`；路面宽度按官方图测得 `0.45 m`（两侧粗边界线中心距）；完整道路网（含支路/环岛）铺装面积约 `16.75 m²`，总长按 58 件套官方图约 `42.0 m`。
 - 平台外延：赛道纹理外围再延伸 `2.0 m` 的连续地面（视觉与碰撞体均为 `11.416 m × 9.235 m`），避免赛道边沿紧贴虚空/天空干扰图像识别；Free View 仍以赛道区域为主要视野。
-- 几何来源：`worlds_sample/national2025/layout_reference.png` 为官方 58 件套预赛赛道图（2000×1366）；`tools/gen_track.py` 自动提取粗黑边界线围成的完整可行驶区域并生成干净纹理，保留原图所有复杂元素：
+- 几何来源：`tools/assets/national2025_layout.png` 为官方 58 件套预赛赛道图（2000×1366）；`tools/gen_track.py` 自动提取粗黑边界线围成的完整可行驶区域并生成干净纹理，保留原图所有复杂元素：
   - 3 个圆形环岛/回路（左下、中下、右下，R50/R60 圆环转接片）+ 斜向停车区三角岛（共 4 个 off-track 小岛）；
   - 左侧蛇形弯与顶部直道（3×L100 + L69.8）；
   - 斜向停车区分支、顶部充电停车场、右侧临时停车区；
   - 右侧竖道上的 **障碍物**（box `0.14 × 0.24 × 0.15 m`，位于 `(5.742, 3.635)`，贴近左边界，右侧留出约 0.31 m 通道）。
 - 起点/斑马线位于底部直道 `(1.867, 0.236)`，车头朝西（`yaw=π`）；方向与官方图一致。
-- **完整复杂路线**：`worlds_sample/national2025/route.json`（及 C 头文件 `client/examples/national2025_route.h`）是由 `tools/gen_route.py` 以距离变换加权 A* 生成的闭合路线，全长约 `39.20 m`：依次经过底部直道 → **左下环岛**（顺时针完整绕岛 360°，从直道与圆环的切点进出，轨迹在切点自相交）→ 左侧蛇形弯/顶部直道 → 顶部外圈 R50-90（不抄停车区斜道） → 右侧高架蛇形与障碍物右侧绕行（+0.050 m 偏移） → **右下环岛**（逆时针完整绕岛 360°，同切点进出、轨迹在切点自相交） → 中下交叉回路（按车道中线直行通过：入口引道 → 环岛 → 出口引道，两条对角引道在 X 处交叉、轨迹自相交） → 底部直道回到斑马线。
+- **完整复杂路线**：`samples/worlds/national2025/route.json`（及 C 头文件 `user/examples/national2025_route.h`）是由 `tools/gen_route.py` 以距离变换加权 A* 生成的闭合路线，全长约 `39.20 m`：依次经过底部直道 → **左下环岛**（顺时针完整绕岛 360°，从直道与圆环的切点进出，轨迹在切点自相交）→ 左侧蛇形弯/顶部直道 → 顶部外圈 R50-90（不抄停车区斜道） → 右侧高架蛇形与障碍物右侧绕行（+0.050 m 偏移） → **右下环岛**（逆时针完整绕岛 360°，同切点进出、轨迹在切点自相交） → 中下交叉回路（按车道中线直行通过：入口引道 → 环岛 → 出口引道，两条对角引道在 X 处交叉、轨迹自相交） → 底部直道回到斑马线。
 - `track.png`：浅灰路面（~205）+ 深色边界线（~35）+ 起终点黑白格斑马线；图像上方 = 2D 世界 +y，右方 = 2D 世界 +x。静态障碍由 `world.json` 的 `obstacles` 生成 Webots 3D 实体，纹理中对应位置保持连续路面。
 - 生成脚本可复现/调整：
 
 ```bash
 python3 tools/gen_track.py --write
-# 读取 worlds_sample/national2025/layout_reference.png
-# 输出 worlds_sample/national2025/{track.png,world.json}
+# 读取 tools/assets/national2025_layout.png
+# 输出 samples/worlds/national2025/{track.png,world.json}
 python3 tools/gen_route.py --write
-# 输出 worlds_sample/national2025/route.json
-# 与 client/examples/national2025_route.h
+# 输出 samples/worlds/national2025/route.json
+# 与 user/examples/national2025_route.h
 ```
 
-### 2.3 `demo_car`（逐飞 C1 车模尺寸）
+### 2.2 `demo_car`（逐飞 C1 车模尺寸）
 
 - **C1 车模实际尺寸**：整车约 `长 200 mm × 宽 180 mm × 高 80 mm`；轮胎直径 `64 mm`、宽 `27 mm`。配置取轴距 `0.132 m`、轮距 `0.153 m`（外侧加 27 mm 轮宽正好 180 mm）、底盘盒 `0.160 × 0.120 × 0.060 m`、离地间隙 `0.020 m`、整备质量 `0.65 kg`。
 - **负压抓地假设**：`tire_friction = 10.0`（近似不打滑），电机 `max_accel = 3.0 m/s²`、`max_speed = 3.0 m/s`；`car_bridge` 按阿克曼几何把前轮滚动速度修正为 `后轮速度 / cos(前轮转角)`，避免高抓地时四轮互相卡滞。
@@ -121,10 +117,26 @@ vehicle.json 主要字段：
 - `sensors.imu`: 噪声与固定偏置；`osd`: 旧字段（已废弃，不再进入相机/API 输出）。相机默认渲染分辨率 `1280×720`
 
 
+### 2.3 World / Vehicle 生成器、世界背景与行人
+
+Web 页 `/worlds`、`/vehicles` 的生成/上传面板默认折叠（`<details>`），点击标题展开；`/envconfigs` 的 Builder 同样默认折叠（列表里点「载入」会自动展开）。
+
+- **World 生成（图像底图）**：上传任意图片并填写整图对应的现实 `width_m / height_m`（>4096 px 自动等比降采样，统一转 `track.png`；带透明通道合成到白底）。画布编辑器可直接可视化放置：
+  - **起点**（点击位置 + `yaw_rad`）、**障碍**（`barrel` 桶 / `box` 箱 / `pedestrian` 行人）；
+  - **行人移动路径**：选中行人后勾选「移动」，设置 `loop`（循环）/ `patrol`（往返）与 `speed_mps`，再点画布追加 waypoint；
+  - **雾区**：依次点击顶点并闭合（强制凸多边形）；**二维码**：点击放置并编辑内容 `content` / 边长 `size_m` / 牌中心高度 `height_m` / 朝向 `yaw_rad`。
+  - 表单提交 `world_meta` JSON 与图片，后端统一校验后原子写入 `data/worlds/<name>/`。
+  - 也保留「快速形状生成」：`oval` / `stadium` 闭环赛道（灰度路面约定同 `national2025`）。
+- **Vehicle 生成**：折叠表单预填 `demo_car` 默认值，可调几何（轴距/轮距/轮径/轮宽）、物理（质量/底盘尺寸/离地间隙/摩擦/转向限幅/自碰撞）、执行器（舵机速率/负载衰减、电机 tau/加速度/最高速）与相机（分辨率/FPS/FOV/安装位姿），生成前走 `validate_vehicle_data`。
+- **世界背景主题**：`world.json` 可选 `"background": "default" | "stars" | "solar_system"`（缺省 `default` = envconfig `sky_color` 渐变）。`stars` / `solar_system` 由 `worker/skybox.py` 程序化生成六面 512×512 cubemap（深空星野/银河带；太阳系含太阳、行星与带环行星），`/worlds` 列表每行的下拉框可直接原地切换背景（`POST /worlds/{name}/background`）。
+- **行人（动态障碍）**：`obstacles` 类型 `pedestrian`（`id` 必填、`diameter_m`、`height_m`、`mass_kg` 默认 0.5，可选 `motion`: `{mode, speed_mps, waypoints}`）。Webots 中是带 `Physics` 的站立圆柱体 + 人形外观；`freecam` Supervisor 按 waypoint 折线驱动行走（`loop`/`patrol`，确定性），发生碰撞时给其施加速度冲量（车速度×1.2 + 向上 0.6 m/s + 角速度）并释放物理，由 Webots 物理完成击倒/翻滚/滑行；本次会话的碰撞事件写入 `data/sessions/<sid>/events.log`（会话页 Logs 可直接查看，同时输出到 `webots.log`）。`Reset` 会复位所有行人到初始 waypoint/相位并清零速度。静止行人（无 `motion`）同样参与物理碰撞与日志。
+- **雾区（`track.fog_polygons`）**：恢复生效且极简实现——相机地面点（车体位姿 + 相机安装偏移）落入任一凸多边形时，整帧直接返回纯白 `(255,255,255)`（能见度视为 0，跳过后续全局雾/扰动计算），Free View 不受影响。
+- **二维码（`qr_codes`）**：`worldgen` 用 OpenCV 自带 `QRCodeEncoder` 生成 512×512 PNG（无需额外依赖），在场景中放置竖直二维码标牌（纯视觉，不参与碰撞），相机画面可直接用 `cv2.QRCodeDetector` 识别。
+
 ### 2.4 Envconfig（环境/传感器扰动，默认理想世界）
 
 - 文件：`data/envconfigs/<name>.json`，Web `/envconfigs` 提供**可视化扰动编辑器**：每个数值参数都是滑条 + 数字输入框双向同步，支持从现有 Envconfig 一键载入（默认可用 `foggy_demo`）、Ideal 重置、实时 JSON 预览、保存/覆盖；也保留 JSON 上传。启动会话时下拉选择，**不选 = 内置 ideal（全部无额外扰动）**。会话目录保存解析后的 `envconfig.json` 快照，`session.json` 记录名称。
-- 扰动叠加在车辆自身基线（`vehicle.sensors.imu` 噪声/偏置）之上，不覆盖；固定 `seed` 保证可复现；reset 会重置 envconfig 的随机漂移状态（车辆 IMU RNG 保持既有 reset 不重播种语义）。内置样例 `envconfigs_sample/foggy_demo.json` 是当前端到端测试预设（雾 vis=4.5m、曝光 -0.35 EV、相机 blur=0.6 / noise=4 / dropout=2% / qcap=80、IMU 噪声与尺度误差/漂移）。跑圈端到端测试用例见 §4 `lap_demo.py`。
+- 扰动叠加在车辆自身基线（`vehicle.sensors.imu` 噪声/偏置）之上，不覆盖；固定 `seed` 保证可复现；reset 会重置 envconfig 的随机漂移状态（车辆 IMU RNG 保持既有 reset 不重播种语义）。内置样例 `samples/envconfigs/foggy_demo.json` 是当前端到端测试预设（雾 vis=4.5m、曝光 -0.35 EV、相机 blur=0.6 / noise=4 / dropout=2% / qcap=80、IMU 噪声与尺度误差/漂移）。跑圈端到端测试用例见 §4 `lap_demo.py`。
 - Schema（字段均可选，缺省 = 0/关闭，作用同上）：
 
 | 区块 | 字段 |
@@ -137,7 +149,7 @@ vehicle.json 主要字段：
 
 - 落点：`lighting` 静态部分注入 Webots `Background`/`DirectionalLight`；`fog` 与 `camera`/`lighting` 动态扰动均在 worker 相机管线按固定种子/帧序号施加（对 `GET_FB` 与 Web Camera View 一致生效，Free View 保持干净），雾先按相机射线-地面距离掺入再依次做 dropout/曝光/flicker/tint/gamma/模糊/噪声；`jpeg_quality_cap` 与 `cam_init.quality` 取较小值；`imu` 扰动由 `car_bridge` 按 `scene.txt` 的 `env_imu` 行叠加（额外白噪、尺度误差、bias 随机游走、丢样）。
 - `latency_ms` 字段已进入 schema/校验，真实延迟队列留待后续阶段；当前不施加额外延迟。
-- 旧的 `track.fog_polygons`（整帧涂白）与 `vehicle.osd` 不再进入相机/API 输出（已废弃；world/vehicle 校验仍兼容旧文件）。
+- `track.fog_polygons` 为「能见度 0」纯白雾区（相机地面点落入即整帧纯白，Free View 不受影响）；`vehicle.osd` 仍已废弃，不进入相机/API/Web Camera View（校验兼容旧文件）。
 
 ---
 
@@ -149,7 +161,7 @@ vehicle.json 主要字段：
 - **`CAM_INIT`（`0x12`）**：`u16 width, u16 height, u8 mode(0彩/1灰), u8 quality(1..100), u16 rsv` → `CAM_INIT_OK`（`0x92`）；尺寸需偶数、≥32、不超源分辨率且保持宽高比；非法参数返回 `ERROR BAD_CONFIG` 且保持连接；未调用时默认宽度≤640 等比降采样、彩色、q80。
 - **`PUT_PROC`（`0x13`，可选调试回传）**：下位机把处理后的 JPEG（如二值化/搜线图）用 24 字节头 + JPEG 推回；无 ACK、latest-wins、不改写原图；非法图返回 `BAD_IMAGE` 且保持连接；reset 清空。Web 第三视图 `/s/<token>/user.mjpg` 透传，`/s/<token>/user/state` 提供 `has_signal/connected/age_ms/timeout_ms/seq/width/height/mode/fps`；未推、超过 `FOGSIM_ALGO_TIMEOUT_MS` 或断连显示 **NO SIGNAL**。
 - 控制：`SET_SERVO(f32 deg)`、`SET_MOTORSPEED(f32 left_mps, f32 right_mps)`（无 ack）；读取：`GET_IMU` 返回 6 个 float（契约 FLU 系 accel/gyro）+ `ts_ns`。
-- **下位机 SDK 在 `user/`**：`user/fogsim_api.h`（C99 单头、POSIX、零依赖）、`user/fogsim_api.py`（标准库镜像）、`user/stb_image.h`、完整说明见 `user/README.md`。`client/fogsim_client.{h,py}` 保留为兼容 shim。
+- **下位机 SDK 在 `user/`**：`user/fogsim_api.h`（C99 单头、POSIX、零依赖）、`user/fogsim_api.py`（标准库镜像）、`user/stb_image.h`、示例在 `user/examples/`、完整说明见 `user/README.md`。
 - 错误文本：`BAD_TOKEN`、`BAD_VERSION`、`NOT_READY`、`BUSY`、`NO_FRAME`、`BAD_LEN`、`BAD_STATE`、`UNKNOWN_TYPE`、`BAD_CONFIG`、`BAD_IMAGE`。
 
 最小 Python 示例（JPEG 解码用 OpenCV；下位机工程也可只用标准库接收 JPEG）：
@@ -175,7 +187,7 @@ dev.close()
 C 示例（`line_follow.c` 用 `user/stb_image.h` 解码 JPEG，链接需 `-lm`）：
 
 ```bash
-gcc -O2 -std=c99 -Wall -Wextra client/examples/line_follow.c -o line_follow -lm
+gcc -O2 -std=c99 -Wall -Wextra user/examples/line_follow.c -o line_follow -lm
 ./line_follow <host> 31000 <token>
 ```
 
@@ -183,10 +195,10 @@ gcc -O2 -std=c99 -Wall -Wextra client/examples/line_follow.c -o line_follow -lm
 
 ## 4. 独立演示：调用 API 跑一圈 `national2025`
 
-`client/examples/lap_demo.py` 是独立 Python 程序（依赖 `opencv-python`、`numpy` + 本仓库客户端 shim），不需要在容器内运行；它会调用 `cam_init(640, 360)` 并把 `GET_FB` 的 JPEG 解码回 RGB 做车道识别：
+`user/examples/lap_demo.py` 是独立 Python 程序（依赖 `opencv-python`、`numpy` + `user/fogsim_api.py`），不需要在容器内运行；它会调用 `cam_init(640, 360)` 并把 `GET_FB` 的 JPEG 解码回 RGB 做车道识别：
 
 ```bash
-python3 client/examples/lap_demo.py <host> 31000 <token>
+python3 user/examples/lap_demo.py <host> 31000 <token>
 ```
 
 可选参数：
@@ -207,10 +219,10 @@ python3 client/examples/lap_demo.py <host> 31000 <token>
 2. 用 IMU `gz` 积分航向、电机模型估计轮速维护短滑窗 `PathMap`；RANSAC 圆/直线拟合得到局部曲率、航向误差和横向偏差，Stanley + 曲率前馈 + 偏航阻尼 + 转向低通控制转向，并按制动距离预瞄降速；弯道视觉遮挡时保持上次曲率。
 3. 检测起终点斑马线：启动驶离起点后再次检测到斑马线并继续通过 0.45 m 即完成一圈并自动停车。
 4. 默认每帧通过 `PUT_PROC` 推送 320×180 调试叠图到 Web Algo View（边界中心线、地图点、目标点与状态 HUD），随 50 Hz 相机刷新；`--proc-every` 可降低回传频率。
-5. C99 版本 `client/examples/lap_demo.c` 无 OpenCV/numpy 依赖，单帧视觉分析约 `2.2 ms`；**默认使用内嵌的完整复杂路线**（`national2025_route.h`，基于 IMU/编码器里程计位姿投影 + 路线上曲率/航向/横向误差控制 + 曲率预瞄降速；弯道等效横向加速度上限按 5 m/s² 保守限制），并用相机斑马线检测做终点判定（仅在走完 85% 路线后才接受终点，避免充电停车场/障碍线条误触发）。加 `--local` 可退回相机局部中心线跟踪。C 版本请求 640×360 灰度 `CAM_INIT`，暂不回传 `PUT_PROC`：
+5. C99 版本 `user/examples/lap_demo.c` 无 OpenCV/numpy 依赖，单帧视觉分析约 `2.2 ms`；**默认使用内嵌的完整复杂路线**（`national2025_route.h`，基于 IMU/编码器里程计位姿投影 + 路线上曲率/航向/横向误差控制 + 曲率预瞄降速；弯道等效横向加速度上限按 5 m/s² 保守限制），并用相机斑马线检测做终点判定（仅在走完 85% 路线后才接受终点，避免充电停车场/障碍线条误触发）。加 `--local` 可退回相机局部中心线跟踪。C 版本请求 640×360 灰度 `CAM_INIT`，并以 320×180 灰度叠图回传 `PUT_PROC`：
 
 ```bash
-gcc -O2 -std=c99 -Wall -Wextra client/examples/lap_demo.c -o lap_demo -lm
+gcc -O2 -std=c99 -Wall -Wextra user/examples/lap_demo.c -o lap_demo -lm
 # 默认完整复杂路线（约 39.2 m，2 个环岛整圈 + 中下交叉回路 + 蛇形 + 障碍绕行）
 ./lap_demo <host> 31000 <token> --speed 2.0 --timeout 45
 # 旧版局部相机跟踪
@@ -227,7 +239,7 @@ gcc -O2 -std=c99 -Wall -Wextra client/examples/lap_demo.c -o lap_demo -lm
 2. 运行上面的命令（容器部署时 host 填 `127.0.0.1`，端口 31000）。
 3. 看到 `LAP COMPLETE in ...s` 即完成；程序退出前会发送零速、零舵角；Algo View 在演示运行期间显示调试叠图，断开后恢复 NO SIGNAL。
 
-也可以直接使用 `client/examples/line_follow.py` 做常速巡线，或参考 `client/README.md` 编写自己的 C/Python 控制程序。
+也可以直接使用 `user/examples/line_follow.py` 做常速巡线，或参考 `user/README.md` 编写自己的 C/Python 控制程序。
 
 ---
 
@@ -277,19 +289,16 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 ## 7. 仓库结构
 
 ```text
-controllers/        car_bridge（车控/传感器/相机采集/env IMU 扰动）、freecam（自由相机/暂停/复位）C++ 控制器
-worker/             worldgen（WBT/scene + Fog/Light）、envconfig、state.bin ABI v2、相机管线（真实相机 + cam_init + JPEG）、会话进程
-portal/             FastAPI Web/门户、会话删除/数据权限、TCP 网关（协议 v2）、MJPEG/回传视图、envconfig 管理
-user/               下位机独立接口 SDK（C99/Python、README、stb_image.h）
-client/             兼容 shim、line_follow（JPEG + 可选 PUT_PROC）、lap_demo
-tools/              gen_track.py（赛道生成）
-worlds_sample/      demo、national2025 赛道样例
-vehicles_sample/    demo_car 车辆样例
-envconfigs_sample/  foggy_demo 环境/扰动样例
+controllers/        car_bridge（车控/传感器/相机采集/env IMU 扰动）、freecam（自由相机/暂停/复位 + 行人行走/碰撞/日志）C++ 控制器
+worker/             worldgen（WBT/scene + Fog/Light + 行人/QR/天空盒）、skybox 程序化 cubemap、qr 生成、envconfig、state.bin ABI v2、相机管线（真实相机 + cam_init + JPEG）、会话进程
+portal/             FastAPI Web/门户、会话删除/数据权限、TCP 网关（协议 v2）、MJPEG/回传视图、world/vehicle/envconfig 管理与生成器（generators.py、static/worldgen.js）
+user/               下位机 SDK（C99/Python、stb_image.h、README）+ examples/（line_follow、lap_demo、national2025_route.h）
+samples/            内置样例：worlds/national2025、vehicles/demo_car.json、envconfigs/foggy_demo.json
+tools/              gen_track.py / gen_route.py + assets/national2025_layout.png
 tests/              单元测试、C/C++ 探针、真实 Webots 集成测试
 docker/             Dockerfile、entrypoint（UID/GID 降权）、控制器构建
 compose.yaml / compose.gpu.yaml   基础部署 / /dev/dri 硬件渲染叠加
-DESIGN.md           完整设计文档（§18 为 v2.1 增补）
+docs/DESIGN.md      完整设计文档（§18 为 v2.1 增补）
 ```
 
 ---

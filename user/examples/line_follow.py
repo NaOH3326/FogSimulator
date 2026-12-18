@@ -14,8 +14,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fogsim_client import (  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from user.fogsim_api import (  # noqa: E402
     ERR_NOT_READY, ERR_NO_FRAME, FogSimClient, FogSimError,
 )
 

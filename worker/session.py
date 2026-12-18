@@ -244,6 +244,10 @@ class WorkerSession:
             log(f"cannot read session snapshot: {exc}")
             return 1
         self.envconfig = worldgen.load_session_envconfig(str(self.sid_dir))
+        try:
+            (self.sid_dir / "events.log").touch(exist_ok=True)
+        except OSError:
+            pass
         self.renderer, self.renderer_prefix, self.renderer_note = select_renderer()
         log(f"renderer={self.renderer} ({self.renderer_note})")
 

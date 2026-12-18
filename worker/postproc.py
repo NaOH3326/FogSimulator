@@ -1,11 +1,12 @@
 """Worker camera pipeline: BGRA->RGB888 sensor image + envconfig perturbations.
 
-The ``processed`` slot now carries the *real* full-resolution camera image
-(no white-out fog polygons / no OSD / no simulator overlays). The ``fb`` JPEG
-slot is generated from the same image according to the latest ``cam_init``
-request (resize / grayscale / JPEG quality cap). The optional legacy helpers
-for polygon fog and OSD raycasting remain for compatibility/tests only and are
-never applied to the camera output.
+The ``processed`` slot carries the *real* full-resolution camera image plus
+optional envconfig disturbances (no OSD / simulator overlays). ``world.json``
+``track.fog_polygons`` act as zero-visibility fog zones: when the camera ground
+point lies inside any polygon the whole camera frame is pure white (Free View
+is never affected). The ``fb`` JPEG slot is generated from the same image
+according to the latest ``cam_init`` request (resize / grayscale / quality
+cap). Legacy OSD raycasting helpers remain for compatibility/tests only.
 """
 
 from __future__ import annotations
@@ -306,6 +307,20 @@ def process_raw_frame(raw: Frame, world: Optional[Dict[str, Any]] = None,
     """Return the real camera image for one raw frame (None if dropped)."""
     w, h = raw.meta.width, raw.meta.height
     rgb = bgra_to_rgb(raw.pixels, w, h)
+    if world is not None:
+        polys = world.get("track", {}).get("fog_polygons") or []
+        if polys:
+            cam_cfg = (vehicle or {}).get("sensors", {}).get("camera", {}) \
+                if vehicle else {}
+            mount_cfg = cam_cfg.get("mount", {}) if isinstance(cam_cfg, dict) else {}
+            mount = (float(mount_cfg.get("x_m", 0.0)),
+                     float(mount_cfg.get("y_m", 0.0)),
+                     float(mount_cfg.get("z_m", 0.16)),
+                     float(mount_cfg.get("pitch_deg", 0.0)))
+            m = raw.meta
+            pose = (float(m.pose_x), float(m.pose_y), float(m.pose_yaw))
+            if camera_fogged(world, pose, mount):
+                return np.full((h, w, 3), 255, dtype=np.uint8)
     env = resolve_envconfig(envconfig)
     rgb = apply_camera_fog(rgb, env, vehicle)
     return apply_camera_env(rgb, env, raw.meta.epoch, raw.meta.seq,

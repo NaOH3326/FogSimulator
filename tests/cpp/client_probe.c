@@ -1,6 +1,6 @@
 /* Runtime probe for the C99 client against a live gateway. */
 #define _POSIX_C_SOURCE 200809L
-#include "../../client/fogsim_client.h"
+#include "../../user/fogsim_api.h"
 #include <stdio.h>
 #include <stdlib.h>
 

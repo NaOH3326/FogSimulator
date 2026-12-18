@@ -230,6 +230,15 @@ def upload_vehicle(data_dir: Path, name: str, vehicle_bytes: bytes,
     return dest
 
 
+def delete_vehicle(data_dir: Path, name: str) -> None:
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    path = Path(data_dir) / f"{name}.json"
+    if not path.is_file():
+        raise ValidationError([f"vehicle '{name}' not found"])
+    path.unlink()
+
+
 def list_vehicles(data_dir: Path) -> List[Dict[str, Any]]:
     root = Path(data_dir)
     out = []

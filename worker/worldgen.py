@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import textwrap
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import frames
+from . import frames, qr, skybox
 from .envconfig import ideal_envconfig, resolve_envconfig
 
 DEFAULT_VEHICLE_GEOM = {
@@ -89,6 +90,41 @@ def _cyl_shape(radius: float, height: float, translation, rgb,
             f"geometry Cylinder {{ height {_num(height)} radius {_num(radius)} }} }} ] }}")
 
 
+def _sphere_shape(radius: float, translation, rgb, roughness: float = 0.7,
+                  metalness: float = 0.0) -> str:
+    return (f"Transform {{ translation {_num(translation[0])} {_num(translation[1])} "
+            f"{_num(translation[2])} children [ Shape {{ "
+            f"appearance {_appearance(rgb, roughness, metalness)} "
+            f"geometry Sphere {{ radius {_num(radius)} }} }} ] }}")
+
+
+def obstacle_def_names(world: Dict[str, Any]) -> List[str]:
+    """Stable, unique Webots DEF names for every obstacle in ``world``."""
+    used = set()
+    names: List[str] = []
+    for i, ob in enumerate(world.get("obstacles", []) or []):
+        raw = str(ob.get("id") or f"{ob.get('type', 'obstacle')}_{i}")
+        safe = re.sub(r"[^A-Za-z0-9_]", "_", raw).strip("_") or "obstacle"
+        name = f"OBSTACLE_{safe}"
+        k = 2
+        while name in used:
+            name = f"OBSTACLE_{safe}_{k}"
+            k += 1
+        used.add(name)
+        names.append(name)
+    return names
+
+
+def _first_segment_yaw(motion: Dict[str, Any]) -> float:
+    wps = motion.get("waypoints") or []
+    if len(wps) >= 2:
+        dx = float(wps[1][0]) - float(wps[0][0])
+        dy = float(wps[1][1]) - float(wps[0][1])
+        if abs(dx) > 1e-9 or abs(dy) > 1e-9:
+            return math.atan2(dy, dx)
+    return 0.0
+
+
 def _calibration_points(vehicle: Dict[str, Any]) -> List[tuple]:
     raw = (vehicle.get("vehicle", {}).get("servo_calibration")
            or [[-45.0, -0.5], [0.0, 0.0], [45.0, 0.5]])
@@ -146,7 +182,8 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
     for poly in track.get("fog_polygons", []):
         flat = " ".join(f"{_num(pt[0])} {_num(pt[1])}" for pt in poly)
         lines.append(f"fogpoly {len(poly)} {flat}")
-    for ob in world.get("obstacles", []):
+    defs = obstacle_def_names(world)
+    for defname, ob in zip(defs, world.get("obstacles", []) or []):
         if ob.get("type") == "barrel":
             lines.append(f"obstacle barrel {_num(ob['x'])} {_num(ob['y'])} "
                          f"{_num(ob['diameter_m'])} {_num(ob['height_m'])}")
@@ -154,6 +191,19 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
             sx, sy, sz = ob["size_m"]
             lines.append(f"obstacle box {_num(ob['x'])} {_num(ob['y'])} "
                          f"{_num(sx)} {_num(sy)} {_num(sz)} {_num(ob.get('yaw_rad', 0.0))}")
+        elif ob.get("type") == "pedestrian":
+            lines.append(f"obstacle pedestrian {_num(ob['x'])} {_num(ob['y'])} "
+                         f"{_num(ob['diameter_m'])} {_num(ob['height_m'])}")
+            lines.append(f"pedestrian {defname} {ob.get('id', 'pedestrian')} "
+                         f"{_num(ob['diameter_m'])}")
+            motion = ob.get("motion")
+            if isinstance(motion, dict):
+                wps = motion.get("waypoints") or []
+                flat = " ".join(f"{_num(pt[0])} {_num(pt[1])}" for pt in wps)
+                lines.append(
+                    f"motion {defname} {ob.get('id', 'pedestrian')} "
+                    f"{motion.get('mode', 'patrol')} {_num(motion.get('speed_mps', 0.8))} "
+                    f"{len(wps)} {flat}")
     lines.append("osd " + ("1" if osd.get("enabled") else "0") + " " +
                  _num(osd["range_m"]) + " " + str(int(osd["scan_angles"])) + " " +
                  " ".join(str(int(c)) for c in osd["color_rgb"]))
@@ -215,6 +265,87 @@ def _motor(name: str, max_vel: float, position: bool,
     pid = " controlPID 100 0 0" if position else ""
     return (f'RotationalMotor {{ name "{name}" maxVelocity {_num(max_vel)} '
             f'maxTorque {_num(max_torque)}{pid} }}')
+
+
+def _pedestrian_solid(defname: str, ob: Dict[str, Any]) -> str:
+    """Dynamic humanoid obstacle: walking is driven by freecam Supervisor,
+    collisions release the Physics body so it can be knocked away."""
+    x, y = float(ob["x"]), float(ob["y"])
+    d = float(ob["diameter_m"])
+    h = float(ob["height_m"])
+    r = d / 2.0
+    mass = float(ob.get("mass_kg", 0.5))
+    motion = ob.get("motion") if isinstance(ob.get("motion"), dict) else None
+    yaw0 = _first_segment_yaw(motion) if motion else 0.0
+    cy = h / 2.0 + 0.002  # tiny ground clearance so the flat base is stable
+
+    def ly(y_abs: float) -> float:
+        return y_abs - h / 2.0
+
+    skin = (0.90, 0.72, 0.58)
+    vest = (0.92, 0.64, 0.10)
+    pants = (0.12, 0.15, 0.22)
+    boots = (0.05, 0.055, 0.065)
+    shapes: List[str] = [
+        _cyl_shape(r * 0.62, h * 0.40, (0, ly(h * 0.56), 0), vest,
+                   rotation=(1, 0, 0, -1.5708), roughness=0.55),
+        _sphere_shape(r * 0.55, (0, ly(h - r * 0.55), 0), skin, roughness=0.75),
+    ]
+    for side in (-1.0, 1.0):
+        shapes.append(_cyl_shape(
+            r * 0.26, h * 0.36, (0, ly(h * 0.18), side * r * 0.34), pants,
+            rotation=(1, 0, 0, -1.5708), roughness=0.7))
+        shapes.append(_box_shape(
+            (r * 0.55, h * 0.05, r * 0.50),
+            (0, ly(h * 0.025), side * r * 0.34), boots, roughness=0.8))
+        shapes.append(_cyl_shape(
+            r * 0.18, h * 0.34, (0, ly(h * 0.58), side * r * 1.02), vest,
+            rotation=(1, 0, 0, -1.5708), roughness=0.55))
+    shapes_txt = "\n    ".join(shapes)
+    cap_h = max(0.001, h)
+    return f"""DEF {defname} Solid {{
+  translation {_num(x)} {_num(cy)} {_num(-y)}
+  rotation 0 1 0 {_num(yaw0)}
+  name "obstacle_{ob.get('id', 'pedestrian')}"
+  children [
+    {shapes_txt}
+  ]
+  boundingObject Pose {{
+    rotation 1 0 0 -1.5708
+    children [ Cylinder {{ height {_num(cap_h)} radius {_num(r)} }} ]
+  }}
+  physics Physics {{ density -1 mass {_num(mass)} }}
+}}"""
+
+
+def _qr_solid(item: Dict[str, Any]) -> str:
+    x, y = float(item["x"]), float(item["y"])
+    size = float(item["size_m"])
+    height = float(item["height_m"])
+    yaw = float(item.get("yaw_rad", 0.0))
+    path = str(Path(item["image_path"]).resolve())
+    pole_h = height - size / 2.0
+    pole = ""
+    if pole_h > 0.02:
+        pole = "\n    " + _cyl_shape(
+            0.010, pole_h, (0, -(size / 2.0 + height) / 2.0, 0),
+            (0.30, 0.32, 0.36), rotation=(1, 0, 0, -1.5708), roughness=0.5,
+            metalness=0.5)
+    return f"""Solid {{
+  translation {_num(x)} {_num(height)} {_num(-y)}
+  rotation 0 1 0 {_num(yaw)}
+  name "qr_{item.get('id', 'qr')}"
+  children [
+    Shape {{
+      appearance PBRAppearance {{
+        baseColorMap ImageTexture {{ url "{path}" }}
+        roughness 1
+        metalness 0
+      }}
+      geometry Box {{ size {_num(size)} {_num(size)} 0.006 }}
+    }}{pole}
+  ]
+}}"""
 
 
 def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> str:
@@ -438,11 +569,12 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
     rot = frames.look_at_axis_angle(eye_w, target_w)
 
     obstacles = []
-    for ob in world.get("obstacles", []):
+    defs = obstacle_def_names(world)
+    for defname, ob in zip(defs, world.get("obstacles", []) or []):
         x, y = float(ob["x"]), float(ob["y"])
         if ob.get("type") == "barrel":
             d, h = float(ob["diameter_m"]), float(ob["height_m"])
-            obstacles.append(f"""Solid {{
+            obstacles.append(f"""DEF {defname} Solid {{
   translation {_num(x)} {_num(h / 2)} {_num(-y)}
   rotation 1 0 0 -1.5708
   name "obstacle_{ob.get('id', 'barrel')}"
@@ -454,7 +586,7 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
         elif ob.get("type") == "box":
             sx, sy, sz = [float(v) for v in ob["size_m"]]
             yaw = float(ob.get("yaw_rad", 0.0))
-            obstacles.append(f"""Solid {{
+            obstacles.append(f"""DEF {defname} Solid {{
   translation {_num(x)} {_num(sz / 2)} {_num(-y)}
   rotation 0 1 0 {_num(yaw)}
   name "obstacle_{ob.get('id', 'box')}"
@@ -463,6 +595,32 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
   ]
   boundingObject Box {{ size {_num(sx)} {_num(sz)} {_num(sy)} }}
 }}""")
+        elif ob.get("type") == "pedestrian":
+            obstacles.append(_pedestrian_solid(defname, ob))
+
+    qr_blocks = []
+    if world.get("qr_codes"):
+        qr_dir = Path(sid_dir) / "worlds" / "qr"
+        for item in qr.generate_world_qr_images(world, qr_dir):
+            qr_blocks.append(_qr_solid(item))
+    qr_block = chr(10).join(qr_blocks)
+
+    theme = str(world.get("background") or "default")
+    if theme not in skybox.SKYBOX_THEMES:
+        theme = "default"
+    if theme == "default":
+        background_block = f"""Background {{
+  skyColor [ {sky} ]
+}}"""
+    else:
+        faces = skybox.ensure_skybox(theme, Path(sid_dir) / "worlds" / "skybox")
+        face_lines = "\n".join(
+            f'  {face}Url [ "{Path(faces[face]).resolve()}" ]'
+            for face in ("back", "bottom", "front", "left", "right", "top"))
+        background_block = f"""Background {{
+  skyColor [ {sky} ]
+{face_lines}
+}}"""
 
     tex_url = str(Path(track_image_path).resolve())
     mid = chr(10).join(obstacles)
@@ -486,9 +644,7 @@ Viewpoint {{
   orientation 0 1 0 2.35619
   position {_num(W * 0.7)} {_num(max(W, H) * 0.8)} {_num(H * 0.8)}
 }}
-Background {{
-  skyColor [ {sky} ]
-}}
+{background_block}
 DirectionalLight {{
   direction -0.5 -1 -0.5
   intensity {_num(float(light['directional_intensity']))}
@@ -517,6 +673,7 @@ Solid {{
   boundingObject Box {{ size {_num(platform_w)} 0.1 {_num(platform_h)} }}
 }}
 {mid}
+{qr_block}
 {_car_wbt(world, vehicle, sid_dir)}
 DEF FREECAM Robot {{
   name "freecam_robot"

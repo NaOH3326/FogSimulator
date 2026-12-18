@@ -66,6 +66,59 @@ def test_world_validator_errors(sample_world):
     _expect_error(validate_world_data, w, contains="finite")
 
 
+def test_world_background_pedestrian_motion_qr_validators(sample_world):
+    w = copy.deepcopy(sample_world)
+    w["background"] = "stars"
+    w["qr_codes"] = [{"id": "qr1", "content": "abc", "x": 1.0, "y": 2.0,
+                      "size_m": 0.25, "height_m": 0.25, "yaw_rad": 0.0}]
+    w["obstacles"].append({
+        "id": "ped1", "type": "pedestrian", "x": 1.0, "y": 1.0,
+        "diameter_m": 0.4, "height_m": 1.65, "mass_kg": 0.5,
+        "motion": {"mode": "loop", "speed_mps": 0.8,
+                   "waypoints": [[1.0, 1.0], [2.0, 1.0]]},
+    })
+    validate_world_data(w, name="demo")
+
+    bad = copy.deepcopy(w)
+    bad["background"] = "neon"
+    _expect_error(validate_world_data, bad, contains="background")
+    bad = copy.deepcopy(w)
+    bad["qr_codes"][0]["content"] = "x" * 301
+    _expect_error(validate_world_data, bad, contains="exceeds")
+    bad = copy.deepcopy(w)
+    bad["qr_codes"][0]["size_m"] = 3.0
+    _expect_error(validate_world_data, bad, contains="size_m")
+    bad = copy.deepcopy(w)
+    bad["qr_codes"].append(dict(bad["qr_codes"][0]))
+    _expect_error(validate_world_data, bad, contains="unique")
+    bad = copy.deepcopy(w)
+    bad["qr_codes"][0]["x"] = 99.0
+    _expect_error(validate_world_data, bad, contains="inside the field")
+    bad = copy.deepcopy(w)
+    del bad["obstacles"][-1]["id"]
+    _expect_error(validate_world_data, bad, contains="id is required")
+    bad = copy.deepcopy(w)
+    bad["obstacles"][-1]["motion"]["mode"] = "zigzag"
+    _expect_error(validate_world_data, bad, contains="motion.mode")
+    bad = copy.deepcopy(w)
+    bad["obstacles"][-1]["motion"]["speed_mps"] = 9.0
+    _expect_error(validate_world_data, bad, contains="speed_mps")
+    bad = copy.deepcopy(w)
+    bad["obstacles"][-1]["motion"]["waypoints"] = [[1.0, 1.0]]
+    _expect_error(validate_world_data, bad, contains="waypoints")
+    bad = copy.deepcopy(w)
+    bad["obstacles"][-1]["motion"]["waypoints"][1] = [99.0, 1.0]
+    _expect_error(validate_world_data, bad, contains="waypoints")
+    bad = copy.deepcopy(w)
+    bad["obstacles"][0]["motion"] = {"mode": "loop", "speed_mps": 0.5,
+                                     "waypoints": [[1, 1], [2, 1]]}
+    _expect_error(validate_world_data, bad, contains="only supported for pedestrian")
+    bad = copy.deepcopy(w)
+    bad["obstacles"].append({"type": "pedestrian", "x": 1.0, "y": 1.0,
+                             "diameter_m": 0.4, "height_m": 1.6})
+    _expect_error(validate_world_data, bad, contains="id is required")
+
+
 def test_vehicle_validator_errors(sample_vehicle):
     v = copy.deepcopy(sample_vehicle)
     v["vehicle"]["physics"]["body_size_m"] = [0.16, 0.20, 0.06]

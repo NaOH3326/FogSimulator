@@ -32,6 +32,7 @@
     <span class="chip"><b>Logs</b>
       <a href="/s/{{ token }}/logs/worker.log">worker.log</a>
       <a href="/s/{{ token }}/logs/webots.log">webots.log</a>
+      <a href="/s/{{ token }}/logs/events.log">events.log</a>
       <a href="/s/{{ token }}/session.json">session.json</a>
     </span>
   </div>
@@ -46,7 +47,7 @@
     <section class="view-card">
       <div class="view-head">
         <h2>Free View</h2>
-        <span class="hint">drag: left orbit / right pan / wheel zoom</span>
+        <span class="hint">拖动旋转 · 右键平移 · 滚轮缩放</span>
       </div>
       <div id="free-view" data-token="{{ token }}">
         <img src="/s/{{ token }}/free.mjpg" draggable="false" alt="free view">
@@ -55,7 +56,7 @@
     <section class="view-card">
       <div class="view-head">
         <h2>Camera View</h2>
-        <span class="hint">onboard camera · real sensor feed (GET_FB JPEG via cam_init)</span>
+        <span class="hint">车载相机</span>
       </div>
       <img src="/s/{{ token }}/cam.mjpg" draggable="false" alt="camera view">
     </section>
@@ -63,13 +64,12 @@
              data-state-url="/s/{{ token }}/user/state">
       <div class="view-head">
         <h2>下位机回传 / Algo View</h2>
-        <span class="hint">optional PUT_PROC debug images · shows NO SIGNAL after timeout</span>
         <span class="signal-info" id="algo-info">waiting…</span>
       </div>
       <div class="algo-stage no-signal">
         <img src="/s/{{ token }}/user.mjpg" draggable="false" alt="algo view">
         <div class="no-signal-overlay">
-          <div><b>NO SIGNAL</b><span>等待下位机 PUT_PROC 回传图像…</span></div>
+          <div><b>NO SIGNAL</b><span>等待回传图像…</span></div>
         </div>
       </div>
     </section>

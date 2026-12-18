@@ -123,32 +123,26 @@ class SessionManager:
                 conn.execute("ALTER TABLE sessions ADD COLUMN envconfig TEXT")
 
     def seed_samples(self) -> None:
-        """Startup: copy bundled sample worlds/vehicles that are missing.
-
-        Missing samples are added individually so bundled updates (e.g. the
-        2025 national track) appear on existing deployments too; user-modified
-        or user-created worlds with the same name are never overwritten.
-        """
+        """Startup: copy missing bundled samples from ``samples/``."""
         if os.environ.get("FOGSIM_SEED_SAMPLES", "1") == "0":
             return
+        root = self.app_root / "samples"
         try:
-            src = self.app_root / "worlds_sample"
+            src = root / "worlds"
             if src.is_dir():
                 for d in src.iterdir():
                     if d.is_dir() and not d.name.startswith("."):
                         dst = self.worlds_dir / d.name
                         if not dst.exists():
                             shutil.copytree(d, dst)
-            src = self.app_root / "vehicles_sample"
+            src = root / "vehicles"
             if src.is_dir():
                 for f in src.glob("*.json"):
                     if f.is_file():
                         dst = self.vehicles_dir / f.name
                         if not dst.exists():
                             shutil.copy2(f, dst)
-                        else:
-                            self._upgrade_bundled_vehicle(dst, f)
-            src = self.app_root / "envconfigs_sample"
+            src = root / "envconfigs"
             if src.is_dir():
                 for f in src.glob("*.json"):
                     if f.is_file():
@@ -157,78 +151,6 @@ class SessionManager:
                             shutil.copy2(f, dst)
         except Exception:
             pass
-
-    @staticmethod
-    def _upgrade_bundled_vehicle(dst: Path, src: Path) -> None:
-        """Upgrade legacy bundled demo_car samples to the current C1 sample.
-
-        Recognizes the old bundled configurations (large 0.40 m car with
-        60-degree camera / 640x480 and 1280x720 variants, including the short
-        lived raised-camera variant) and leaves any user-modified file alone.
-        """
-        try:
-            import copy
-            existing = json.loads(dst.read_text(encoding="utf-8"))
-            bundled = json.loads(src.read_text(encoding="utf-8"))
-            if not isinstance(existing, dict) or not isinstance(bundled, dict):
-                return
-            legacy = []
-            base = copy.deepcopy(bundled)
-            # Old large demo geometry + 60 deg camera.
-            base["vehicle"].update({
-                "wheelbase_m": 0.40, "track_width_m": 0.26,
-                "wheel_radius_m": 0.05, "wheel_width_m": 0.03,
-                "wheel_mass_kg": 0.05,
-                "servo_calibration": [[-45.0, -0.50], [0.0, 0.0], [45.0, 0.50]],
-            })
-            base["vehicle"]["physics"].update({
-                "mass_kg": 1.5, "body_size_m": [0.36, 0.22, 0.10],
-                "ground_clearance_m": 0.03, "tire_friction": 1.0,
-                "steering_limit_rad": 0.50,
-            })
-            base["actuators"]["servo"].update({
-                "tau_s": 0.08, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
-            })
-            base["actuators"]["motor"].update({
-                "tau_s": 0.15, "max_accel_mps2": 2.0, "max_speed_mps": 3.0,
-            })
-            cam = base["sensors"]["camera"]
-            cam["fov_deg"] = 60.0
-            cam["fps"] = 30
-            for w, h in ((640, 480), (1280, 720)):
-                old = copy.deepcopy(base)
-                old["sensors"]["camera"]["width"] = w
-                old["sensors"]["camera"]["height"] = h
-                cam_old = old["sensors"]["camera"]
-                cam_old["mount"] = {"x_m": 0.12, "y_m": 0.0, "z_m": 0.16,
-                                    "pitch_deg": 0.0}
-                legacy.append(old)
-                old2 = copy.deepcopy(old)
-                old2["sensors"]["camera"]["mount"] = {
-                    "x_m": 0.12, "y_m": 0.0, "z_m": 0.24, "pitch_deg": -5.0,
-                }
-                legacy.append(old2)
-            # First C1 release before the suction-grip / motor / servo update.
-            c1_old = copy.deepcopy(bundled)
-            c1_old["vehicle"]["physics"]["tire_friction"] = 1.0
-            c1_old["sensors"]["camera"]["fps"] = 30
-            c1_old["actuators"]["servo"].update({
-                "tau_s": 0.05, "max_rate_deg_s": 300.0, "deadband_deg": 1.0,
-            })
-            c1_old["actuators"]["motor"].update({
-                "max_accel_mps2": 2.0, "max_speed_mps": 2.0,
-            })
-            legacy.append(c1_old)
-            c1_boost = copy.deepcopy(c1_old)
-            c1_boost["vehicle"]["physics"]["tire_friction"] = 10.0
-            c1_boost["actuators"]["motor"].update({
-                "max_accel_mps2": 3.0, "max_speed_mps": 3.0,
-            })
-            legacy.append(c1_boost)
-            if any(existing == old for old in legacy):
-                dst.write_text(json.dumps(bundled, indent=2), encoding="utf-8")
-        except Exception:
-            return
 
     def list_sessions(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -391,6 +313,7 @@ class SessionManager:
                 "envconfig": env_label,
                 "state_path": self.state_path(sid),
             }, indent=2), encoding="utf-8")
+            (sid_dir / "events.log").touch()
             now = utc_now()
             try:
                 with self._connect() as conn:

@@ -3,10 +3,10 @@
  * drives the car. Usage: ./line_follow <host> <port> <token>
  * Build: cc -std=c99 -O2 line_follow.c -o line_follow -lm
  */
-#include "../../user/fogsim_api.h"
+#include "../fogsim_api.h"
 
 #define STB_IMAGE_IMPLEMENTATION
-#include "../../user/stb_image.h"
+#include "../stb_image.h"
 
 #include <math.h>
 #include <signal.h>

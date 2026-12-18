@@ -303,3 +303,122 @@ input[type="range"] {
   main { padding: 16px 12px 28px; }
   .form-col label { flex-direction: column; align-items: stretch; }
 }
+details.collapsible {
+  margin: 10px 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+details.collapsible > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 14px;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.95rem;
+  background: linear-gradient(180deg, #2b3b54, #223047);
+  border: 1px solid #465b7c;
+  border-radius: 8px;
+  user-select: none;
+  transition: filter 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.05s;
+}
+details.collapsible > summary::-webkit-details-marker { display: none; }
+details.collapsible > summary:hover { filter: brightness(1.18); border-color: var(--accent); }
+details.collapsible > summary:active { transform: translateY(1px); }
+details.collapsible[open] > summary {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(110, 231, 255, 0.15);
+}
+details.collapsible > summary::before {
+  content: "▸";
+  color: var(--accent);
+  font-size: 0.85rem;
+  transition: transform 0.15s;
+}
+details.collapsible[open] > summary::before { transform: rotate(90deg); }
+details.collapsible > summary::after {
+  content: "展开";
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+details.collapsible[open] > summary::after { content: "收起"; }
+details.collapsible > .details-body {
+  margin-top: 8px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+details.collapsible + details.collapsible { margin-top: 10px; }
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 14px;
+  padding: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.form-grid label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 0.88rem; }
+.form-grid .check-row { flex-direction: row; align-items: center; justify-content: space-between; }
+.form-grid .span-all { grid-column: 1 / -1; }
+.form-section-title { margin: 14px 0 8px; color: #cfe4ff; font-size: 0.95rem; font-weight: 600; }
+.form-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.bg-select { padding: 4px 6px; font-size: 0.82rem; border-radius: 6px; }
+.wg-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 14px;
+  margin-top: 12px;
+  align-items: start;
+}
+.wg-canvas-wrap {
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px;
+}
+#wg-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #05080d;
+  border-radius: 6px;
+  cursor: crosshair;
+  touch-action: none;
+}
+.wg-placeholder { color: var(--muted); padding: 28px 12px; text-align: center; font-size: 0.9rem; }
+.wg-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.wg-toolbar button.active { outline: 2px solid var(--accent); }
+.wg-panel {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  max-height: 620px;
+  overflow: auto;
+}
+.wg-panel h3 { margin: 10px 0 6px; font-size: 0.92rem; color: #cfe4ff; }
+.wg-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  margin-bottom: 8px;
+  background: rgba(13, 17, 23, 0.35);
+  font-size: 0.82rem;
+}
+.wg-item .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 6px; margin-top: 4px; }
+.wg-item label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
+.wg-item input, .wg-item select { padding: 4px 6px; font-size: 0.8rem; border-radius: 5px; width: 100%; }
+.wg-item .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #dce9ff; font-weight: 600; }
+.wg-item .actions-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.wg-empty { color: var(--muted); font-size: 0.82rem; padding: 4px 0; }
+.wg-hint { color: var(--muted); font-size: 0.8rem; margin: 4px 0; }
+@media (max-width: 980px) {
+  .wg-editor { grid-template-columns: 1fr; }
+  .wg-panel { max-height: none; }
+}

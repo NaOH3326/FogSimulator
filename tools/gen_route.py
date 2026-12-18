@@ -17,8 +17,8 @@ bottom-middle loop has no bypass: it is driven by the lane centreline through
 its X crossing, which also makes the route self-intersect at the X.
 
 Outputs:
-  worlds_sample/national2025/route.json   (world coordinates, closed lap)
-  client/examples/national2025_route.h    (embedded C arrays for lap_demo.c)
+  samples/worlds/national2025/route.json  (world coordinates, closed lap)
+  user/examples/national2025_route.h      (embedded C arrays for lap_demo.c)
   /tmp/route_preview.png                  (debug overlay)
 
 Run from repo root:
@@ -114,7 +114,7 @@ OBSTACLE_SPAN_M = 0.60
 
 def _road_mask_100():
     img, road200, _summary = GT.build_track(
-        GT.Path("worlds_sample/national2025/layout_reference.png"))
+        GT.Path("tools/assets/national2025_layout.png"))
     m = cv2.resize(road200.astype(np.uint8) * 255, (W_MASK, H_MASK),
                    interpolation=cv2.INTER_AREA) > 127
     return m
@@ -448,7 +448,7 @@ def _write_header(route):
         "#endif",
         "",
     ]
-    Path("client/examples/national2025_route.h").write_text(
+    Path("user/examples/national2025_route.h").write_text(
         "\n".join(lines), encoding="utf-8")
 
 
@@ -457,7 +457,7 @@ def main():
     info = _validate_route(route, dt)
     print(json.dumps(info, indent=2))
     # preview overlay
-    img = cv2.imread("worlds_sample/national2025/track.png", 0)
+    img = cv2.imread("samples/worlds/national2025/track.png", 0)
     if img is not None:
         vis = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         sc = 200
@@ -483,11 +483,11 @@ def main():
             "length_m": info["length_m"],
             "points": [[round(float(x), 4), round(float(y), 4)] for x, y in route],
         }
-        Path("worlds_sample/national2025/route.json").write_text(
+        Path("samples/worlds/national2025/route.json").write_text(
             json.dumps(out, ensure_ascii=False) + "\n", encoding="utf-8")
         _write_header(route)
         print(f"wrote route.json ({len(route)} pts, {info['length_m']} m) "
-              f"and client/examples/national2025_route.h")
+              f"and user/examples/national2025_route.h")
 
 
 if __name__ == "__main__":

@@ -30,11 +30,16 @@ from .sessions import (
     SessionNotFound,
 )
 from .envconfigs import (
-    builder_schema, create_envconfig_from_form, list_envconfigs, upload_envconfig,
+    builder_schema, create_envconfig_from_form, delete_envconfig, list_envconfigs,
+    upload_envconfig,
 )
 from .validation import ValidationError, valid_name
-from .vehicles import list_vehicles, upload_vehicle
-from .worlds import list_worlds, upload_world
+from .vehicles import delete_vehicle, list_vehicles, upload_vehicle
+from .worlds import delete_world, list_worlds, set_world_background, upload_world
+from .generators import (
+    create_vehicle_from_form, create_world_from_image_form,
+    create_world_from_shape_form,
+)
 from worker.envconfig import resolve_envconfig
 from worker.state import FMT_JPEG
 
@@ -400,7 +405,7 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
     async def session_log(request: Request, token: str, name: str):
         if (r := auth.require_login(request)) is not None:
             return r
-        if name not in ("worker.log", "webots.log"):
+        if name not in ("worker.log", "webots.log", "events.log"):
             return HTMLResponse("unknown log", status_code=404)
         row = manager.get_active_by_token(token)
         if row is None:
@@ -617,18 +622,35 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             return render_envconfigs(request, f"upload failed: {exc}", 500)
         return RedirectResponse("/envconfigs", status_code=303)
 
+    @app.post("/envconfigs/{name}/delete")
+    async def envconfigs_delete(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            delete_envconfig(manager.envconfigs_dir, name)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return render_envconfigs(request, str(exc), status)
+        except Exception as exc:
+            return render_envconfigs(request, f"delete failed: {exc}", 500)
+        return RedirectResponse("/envconfigs", status_code=303)
+
     # -- worlds / vehicles ------------------------------------------------
-    def render_worlds(request: Request, error: Optional[str] = None, status: int = 200):
+    def render_worlds(request: Request, error: Optional[str] = None, status: int = 200,
+                      open_gen: bool = False, open_upload: bool = False):
         return TEMPLATES.TemplateResponse(
             request=request, name="worlds.html",
             context={**base_ctx(request), "worlds": list_worlds(manager.worlds_dir),
-                     "error": error}, status_code=status)
+                     "error": error, "open_gen": open_gen,
+                     "open_upload": open_upload}, status_code=status)
 
-    def render_vehicles(request: Request, error: Optional[str] = None, status: int = 200):
+    def render_vehicles(request: Request, error: Optional[str] = None, status: int = 200,
+                        open_gen: bool = False, open_upload: bool = False):
         return TEMPLATES.TemplateResponse(
             request=request, name="vehicles.html",
             context={**base_ctx(request), "vehicles": list_vehicles(manager.vehicles_dir),
-                     "error": error}, status_code=status)
+                     "error": error, "open_gen": open_gen,
+                     "open_upload": open_upload}, status_code=status)
 
     @app.get("/worlds", response_class=HTMLResponse)
     async def worlds_page(request: Request):
@@ -646,15 +668,52 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         wf = form.get("world_json")
         tf = form.get("track_png")
         if wf is None or tf is None:
-            return render_worlds(request, "world.json and track.png are required", 400)
+            return render_worlds(request, "world.json and track.png are required", 400,
+                                 open_upload=True)
         try:
             world_bytes = await wf.read()
             track_bytes = await tf.read()
             upload_world(manager.worlds_dir, name, world_bytes, track_bytes, overwrite=overwrite)
         except ValidationError as exc:
-            return render_worlds(request, str(exc), 400)
+            return render_worlds(request, str(exc), 400, open_upload=True)
         except Exception as exc:
-            return render_worlds(request, f"upload failed: {exc}", 500)
+            return render_worlds(request, f"upload failed: {exc}", 500, open_upload=True)
+        return RedirectResponse("/worlds", status_code=303)
+
+    @app.post("/worlds/generate")
+    async def worlds_generate(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        mode = str(form.get("mode", "image")).strip() or "image"
+        try:
+            if mode == "shape":
+                create_world_from_shape_form(manager.worlds_dir, form)
+            else:
+                tf = form.get("track_image")
+                if tf is None:
+                    raise ValidationError(["track image is required"])
+                image_bytes = await tf.read()
+                create_world_from_image_form(manager.worlds_dir, form, image_bytes)
+        except ValidationError as exc:
+            return render_worlds(request, str(exc), 400, open_gen=True)
+        except Exception as exc:
+            return render_worlds(request, f"generate failed: {exc}", 500, open_gen=True)
+        return RedirectResponse("/worlds", status_code=303)
+
+    @app.post("/worlds/{name}/background")
+    async def worlds_background(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        theme = str(form.get("background", "default")).strip() or "default"
+        try:
+            set_world_background(manager.worlds_dir, name, theme)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return render_worlds(request, str(exc), status)
+        except Exception as exc:
+            return render_worlds(request, f"background update failed: {exc}", 500)
         return RedirectResponse("/worlds", status_code=303)
 
     @app.get("/worlds/{name}/track.png")
@@ -667,6 +726,19 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if not path.is_file():
             return HTMLResponse("not found", status_code=404)
         return FileResponse(str(path), media_type="image/png")
+
+    @app.post("/worlds/{name}/delete")
+    async def worlds_delete(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            delete_world(manager.worlds_dir, name)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return render_worlds(request, str(exc), status)
+        except Exception as exc:
+            return render_worlds(request, f"delete failed: {exc}", 500)
+        return RedirectResponse("/worlds", status_code=303)
 
     @app.get("/vehicles", response_class=HTMLResponse)
     async def vehicles_page(request: Request):
@@ -683,14 +755,41 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         overwrite = bool(form.get("overwrite"))
         vf = form.get("vehicle_json")
         if vf is None:
-            return render_vehicles(request, "vehicle.json is required", 400)
+            return render_vehicles(request, "vehicle.json is required", 400,
+                                   open_upload=True)
         try:
             data = await vf.read()
             upload_vehicle(manager.vehicles_dir, name, data, overwrite=overwrite)
         except ValidationError as exc:
-            return render_vehicles(request, str(exc), 400)
+            return render_vehicles(request, str(exc), 400, open_upload=True)
         except Exception as exc:
-            return render_vehicles(request, f"upload failed: {exc}", 500)
+            return render_vehicles(request, f"upload failed: {exc}", 500, open_upload=True)
+        return RedirectResponse("/vehicles", status_code=303)
+
+    @app.post("/vehicles/generate")
+    async def vehicles_generate(request: Request):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        try:
+            create_vehicle_from_form(manager.vehicles_dir, form)
+        except ValidationError as exc:
+            return render_vehicles(request, str(exc), 400, open_gen=True)
+        except Exception as exc:
+            return render_vehicles(request, f"generate failed: {exc}", 500, open_gen=True)
+        return RedirectResponse("/vehicles", status_code=303)
+
+    @app.post("/vehicles/{name}/delete")
+    async def vehicles_delete(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            delete_vehicle(manager.vehicles_dir, name)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return render_vehicles(request, str(exc), status)
+        except Exception as exc:
+            return render_vehicles(request, f"delete failed: {exc}", 500)
         return RedirectResponse("/vehicles", status_code=303)
 
 

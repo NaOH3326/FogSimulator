@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -20,22 +20,82 @@
   <h1>Vehicles</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <table>
-    <tr><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    <tr><th>Name</th><th>Info</th><th>操作</th></tr>
     {% for v in vehicles %}
     <tr>
-      <td>{{ v.name }}</td>
-      <td>{% if v.valid %}OK{% else %}<span class="error">{{ v.errors | join('; ') }}</span>{% endif %}</td>
-      <td>{% if v.summary %}{{ v.summary.camera }}, mass={{ v.summary.mass_kg }}{% endif %}</td>
+      <td>{{ v.name }}{% if not v.valid %}<div class="error">{{ v.errors | join('; ') }}</div>{% endif %}</td>
+      <td>{% if v.summary %}{{ v.summary.camera }} · {{ v.summary.mass_kg }} kg{% endif %}</td>
+      <td>
+        <form method="post" action="/vehicles/{{ v.name }}/delete" class="inline"
+              onsubmit="return confirm('删除 Vehicle {{ v.name }}?')">
+          <button class="danger small">删除</button>
+        </form>
+      </td>
     </tr>
     {% endfor %}
   </table>
-  <h2>Upload Vehicle</h2>
-  <form method="post" action="/vehicles/upload" enctype="multipart/form-data" class="form-col">
-    <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
-    <label>vehicle.json <input type="file" name="vehicle_json" accept=".json" required></label>
-    <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
-    <button type="submit">Upload</button>
-  </form>
+  <details class="collapsible" id="vehicle-gen-panel" {% if open_gen %}open{% endif %}>
+    <summary>生成 Vehicle</summary>
+    <div class="details-body">
+      <form method="post" action="/vehicles/generate">
+        <div class="form-grid">
+          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+          <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
+        </div>
+        <div class="form-section-title">几何</div>
+        <div class="form-grid">
+          <label>wheelbase_m <input name="wheelbase_m" type="number" step="any" value="0.132"></label>
+          <label>track_width_m <input name="track_width_m" type="number" step="any" value="0.153"></label>
+          <label>wheel_radius_m <input name="wheel_radius_m" type="number" step="any" value="0.032"></label>
+          <label>wheel_width_m <input name="wheel_width_m" type="number" step="any" value="0.027"></label>
+          <label>wheel_mass_kg <input name="wheel_mass_kg" type="number" step="any" value="0.03"></label>
+        </div>
+        <div class="form-section-title">物理</div>
+        <div class="form-grid">
+          <label>mass_kg <input name="mass_kg" type="number" step="any" value="0.65"></label>
+          <label>body_x_m <input name="body_x_m" type="number" step="any" value="0.160"></label>
+          <label>body_y_m <input name="body_y_m" type="number" step="any" value="0.120"></label>
+          <label>body_z_m <input name="body_z_m" type="number" step="any" value="0.060"></label>
+          <label>ground_clearance_m <input name="ground_clearance_m" type="number" step="any" value="0.020"></label>
+          <label>tire_friction <input name="tire_friction" type="number" step="any" value="10.0"></label>
+          <label>steering_limit_rad <input name="steering_limit_rad" type="number" step="any" min="0.45" value="0.60"></label>
+          <label class="check-row"><span>self_collision</span><input type="checkbox" name="self_collision" value="1"></label>
+        </div>
+        <div class="form-section-title">执行器</div>
+        <div class="form-grid">
+          <label>servo_max_rate_deg_s <input name="servo_max_rate_deg_s" type="number" step="any" value="300"></label>
+          <label>servo_load_rate_drop <input name="servo_load_rate_drop" type="number" step="any" value="0.35"></label>
+          <label>motor_tau_s <input name="motor_tau_s" type="number" step="any" value="0.08"></label>
+          <label>motor_max_accel_mps2 <input name="motor_max_accel_mps2" type="number" step="any" value="3.0"></label>
+          <label>motor_max_speed_mps <input name="motor_max_speed_mps" type="number" step="any" value="3.0"></label>
+        </div>
+        <div class="form-section-title">相机</div>
+        <div class="form-grid">
+          <label>cam_width <input name="cam_width" type="number" step="1" value="1280"></label>
+          <label>cam_height <input name="cam_height" type="number" step="1" value="720"></label>
+          <label>cam_fps <input name="cam_fps" type="number" step="1" value="50"></label>
+          <label>cam_fov_deg <input name="cam_fov_deg" type="number" step="any" value="120"></label>
+          <label>cam_mount_x_m <input name="cam_mount_x_m" type="number" step="any" value="0.085"></label>
+          <label>cam_mount_y_m <input name="cam_mount_y_m" type="number" step="any" value="0"></label>
+          <label>cam_mount_z_m <input name="cam_mount_z_m" type="number" step="any" value="0.20"></label>
+          <label>cam_mount_pitch_deg <input name="cam_mount_pitch_deg" type="number" step="any" value="-5"></label>
+        </div>
+        <div class="form-actions"><button type="submit">生成 Vehicle</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="collapsible" {% if open_upload %}open{% endif %}>
+    <summary>上传 Vehicle</summary>
+    <div class="details-body">
+      <form method="post" action="/vehicles/upload" enctype="multipart/form-data" class="form-col">
+        <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+        <label>vehicle.json <input type="file" name="vehicle_json" accept=".json" required></label>
+        <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
+        <button type="submit">Upload</button>
+      </form>
+    </div>
+  </details>
 </main>
 <footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
 </body>

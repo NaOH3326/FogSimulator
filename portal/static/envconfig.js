@@ -138,10 +138,17 @@
 
   const presetSel = document.getElementById("ec-preset");
   const loadBtn = document.getElementById("ec-load-preset");
+  const builderPanel = document.getElementById("ec-builder-panel");
+  function openBuilder() {
+    if (builderPanel) builderPanel.open = true;
+  }
   function loadSelectedPreset() {
     if (!presetSel) return;
     const name = presetSel.value;
-    if (name && presets[name]) fillConfig(presets[name]);
+    if (name && presets[name]) {
+      openBuilder();
+      fillConfig(presets[name]);
+    }
   }
   if (loadBtn) loadBtn.addEventListener("click", loadSelectedPreset);
   if (presetSel) presetSel.addEventListener("change", loadSelectedPreset);
@@ -149,6 +156,7 @@
     btn.addEventListener("click", () => {
       const name = btn.dataset.name;
       if (presets[name]) {
+        openBuilder();
         fillConfig(presets[name]);
         if (presetSel) presetSel.value = name;
         form.scrollIntoView({ behavior: "smooth", block: "start" });

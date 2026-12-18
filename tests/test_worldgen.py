@@ -35,7 +35,7 @@ def test_scene_text_has_required_lines(sample_world, sample_vehicle):
 def test_world_wbt_structure(sample_world, sample_vehicle, tmp_path):
     sid = tmp_path / "sid"
     sid.mkdir()
-    tex = str((ROOT / "worlds_sample" / "demo" / "track.png").resolve())
+    tex = str((ROOT / "samples" / "worlds" / "national2025" / "track.png").resolve())
     wbt = worldgen.build_world_wbt(sample_world, sample_vehicle, tex, str(sid.resolve()),
                                    "/dev/shm/fogsim/abc/state.bin")
     checks = [
@@ -112,3 +112,63 @@ def test_generate_worldgen_layout_and_controllers_copy(tmp_path, sample_world, s
     (sid / "vehicle.json").write_text(json.dumps(sample_vehicle))
     w, v = worldgen.load_session_inputs(str(sid))
     assert w["id"] == "demo" and v["id"] == "demo_car"
+
+
+def test_pedestrian_motion_qr_and_background(tmp_path, sample_world, sample_vehicle):
+    world = json.loads(json.dumps(sample_world))
+    world["background"] = "stars"
+    world["obstacles"].append({
+        "id": "ped1", "type": "pedestrian", "x": 1.0, "y": 2.0,
+        "diameter_m": 0.4, "height_m": 1.65, "mass_kg": 0.5,
+        "motion": {"mode": "loop", "speed_mps": 0.8,
+                   "waypoints": [[1.0, 2.0], [2.0, 2.0], [2.0, 3.0]]},
+    })
+    world["qr_codes"] = [{
+        "id": "qr1", "content": "marker-7", "x": 3.0, "y": 1.0,
+        "size_m": 0.25, "height_m": 0.3, "yaw_rad": 0.2,
+    }]
+    sid = tmp_path / "sid"
+    sid.mkdir()
+    tex = str((ROOT / "samples" / "worlds" / "national2025" / "track.png").resolve())
+    wbt = worldgen.build_world_wbt(world, sample_vehicle, tex, str(sid.resolve()),
+                                   "/dev/shm/fogsim/abc/state.bin")
+    assert "DEF OBSTACLE_ped1 Solid {" in wbt
+    assert 'name "obstacle_ped1"' in wbt
+    assert "physics Physics { density -1 mass 0.5 }" in wbt
+    assert "boundingObject Pose {" in wbt
+    assert "Sphere { radius" in wbt
+    assert "backUrl [" in wbt and "frontUrl [" in wbt and "topUrl [" in wbt
+    sky = sid / "worlds" / "skybox"
+    for face in ("front", "back", "left", "right", "top", "bottom"):
+        assert (sky / f"{face}.png").is_file()
+    qr_path = sid / "worlds" / "qr" / "qr1.png"
+    assert qr_path.is_file()
+    assert f'url "{qr_path.resolve()}"' in wbt
+    assert 'name "qr_qr1"' in wbt
+    import cv2
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(cv2.imread(str(qr_path)))
+    assert decoded == "marker-7"
+    scene = worldgen.build_scene_text(world, sample_vehicle,
+                                      "/dev/shm/fogsim/abc/state.bin")
+    assert "obstacle pedestrian 1 2 0.4 1.65" in scene
+    assert "pedestrian OBSTACLE_ped1 ped1 0.4" in scene
+    assert "motion OBSTACLE_ped1 ped1 loop 0.8 3 1 2 2 2 2 3" in scene
+
+    # Default background keeps the plain skyColor Background block.
+    default_wbt = worldgen.build_world_wbt(sample_world, sample_vehicle, tex,
+                                           str(sid.resolve()),
+                                           "/dev/shm/fogsim/abc/state.bin")
+    assert "backUrl" not in default_wbt
+
+
+def test_obstacle_def_names_unique(sample_world):
+    world = {"obstacles": [
+        {"type": "barrel", "x": 1, "y": 1, "diameter_m": 0.3, "height_m": 0.5},
+        {"id": "a.b", "type": "barrel", "x": 2, "y": 1, "diameter_m": 0.3,
+         "height_m": 0.5},
+        {"id": "a_b", "type": "pedestrian", "x": 3, "y": 1, "diameter_m": 0.4,
+         "height_m": 1.6},
+    ]}
+    names = worldgen.obstacle_def_names(world)
+    assert len(names) == len(set(names)) == 3
+    assert names[1] == "OBSTACLE_a_b" and names[2] == "OBSTACLE_a_b_2"

@@ -10,3 +10,5 @@ __pycache__/
 # misc
 *.log
 .DS_Store
+/lap_demo
+/line_follow

@@ -2,7 +2,7 @@
 """Generate the complete 2025 national smart-car preliminary track.
 
 Source: the official schematic in
-``worlds_sample/national2025/layout_reference.png`` (7.416 m x 5.235 m field,
+``tools/assets/national2025_layout.png`` (7.416 m x 5.235 m field,
 42.008 m total track length, 58 pieces).  The drawing contains every complex
 element: four roundabout / loop islands, the slanted parking branch, the
 charging parking lot, the temporary parking bay and the obstacle box marked
@@ -34,7 +34,7 @@ LANE_W = 0.45  # boundary-line centre to boundary-line centre (measured)
 W_PX = int(round(W_M * SCALE))
 H_PX = int(round(H_M * SCALE))
 
-# Pixel calibration of layout_reference.png (2000 x 1366): union of the thick
+# Pixel calibration of tools/assets/national2025_layout.png (2000 x 1366): union of the thick
 # boundary components; aspect ratio 1535/1085 = 7.416/5.235.
 REF_W, REF_H = 2000, 1366
 REF_CROP = (137, 166, 1535, 1085)  # x0, y0, width, height (outer road edge)
@@ -54,7 +54,7 @@ OBSTACLE = {
 
 
 def extract_road_mask(ref_path: Path = Path(
-        "worlds_sample/national2025/layout_reference.png")) -> np.ndarray:
+        "tools/assets/national2025_layout.png")) -> np.ndarray:
     """Extract the connected driveable road mask from the reference drawing.
 
     Thick black lane boundaries are the connected dark components larger than
@@ -200,7 +200,7 @@ def build_world_json() -> dict:
 
 
 def main() -> None:
-    ref_path = Path("worlds_sample/national2025/layout_reference.png")
+    ref_path = Path("tools/assets/national2025_layout.png")
     img, road, summary = build_track(ref_path)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     ys, xs = np.nonzero(img < 230)
@@ -208,7 +208,7 @@ def main() -> None:
           f"x=[{xs.min()},{xs.max()}] y=[{ys.min()},{ys.max()}]")
     world = build_world_json()
     if "--write" in sys.argv:
-        out_dir = Path("worlds_sample/national2025")
+        out_dir = Path("samples/worlds/national2025")
         out_dir.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(out_dir / "track.png"), img)
         (out_dir / "world.json").write_text(

@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from client.fogsim_client import FogSimClient
+from user.fogsim_api import FogSimClient
 from portal.sessions import SessionManager
 from tests.util import start_gateway_thread
 
@@ -44,7 +44,7 @@ def test_full_session_flow(tmp_path, monkeypatch):
     row = None
     try:
         row, existing = manager.create_session(
-            "itest", "demo", "demo_car", "foggy_demo")
+            "itest", "national2025", "demo_car", "foggy_demo")
         assert not existing
         assert row["envconfig"] == "foggy_demo"
         deadline = time.time() + 60

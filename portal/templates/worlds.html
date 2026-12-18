@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FogSim · Worlds</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/worldgen.js" defer></script>
 </head>
 <body>
 <header>
@@ -16,28 +17,124 @@
   <span class="spacer"></span>
   <span class="credit">designed by <strong>钠的水溶液</strong></span>
 </header>
-<main>
+<main class="wide">
   <h1>Worlds</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <table>
-    <tr><th>Thumb</th><th>Name</th><th>Valid</th><th>Summary</th></tr>
+    <tr><th>Thumb</th><th>Name</th><th>Size</th><th>背景</th><th>操作</th></tr>
     {% for w in worlds %}
     <tr>
       <td>{% if w.valid %}<img class="thumb" src="/worlds/{{ w.name }}/track.png" alt="track">{% endif %}</td>
-      <td>{{ w.name }}</td>
-      <td>{% if w.valid %}OK{% else %}<span class="error">{{ w.errors | join('; ') }}</span>{% endif %}</td>
-      <td>{% if w.summary %}{{ w.summary.width_m }}x{{ w.summary.height_m }}m, obstacles={{ w.summary.obstacles }}, fog={{ w.summary.fog_polygons }}{% endif %}</td>
+      <td>{{ w.name }}{% if not w.valid %}<div class="error">{{ w.errors | join('; ') }}</div>{% endif %}</td>
+      <td>{% if w.summary %}{{ w.summary.width_m }}×{{ w.summary.height_m }} m · {{ w.summary.obstacles }} 障碍{% if w.summary.qr_codes %} · {{ w.summary.qr_codes }} QR{% endif %}{% endif %}</td>
+      <td>
+        <form method="post" action="/worlds/{{ w.name }}/background" class="inline">
+          <select name="background" class="bg-select" onchange="this.form.submit()">
+            {% for theme in ['default', 'stars', 'solar_system'] %}
+            <option value="{{ theme }}" {% if w.background == theme %}selected{% endif %}>{{ theme }}</option>
+            {% endfor %}
+          </select>
+        </form>
+      </td>
+      <td>
+        <form method="post" action="/worlds/{{ w.name }}/delete" class="inline"
+              onsubmit="return confirm('删除 World {{ w.name }}?')">
+          <button class="danger small">删除</button>
+        </form>
+      </td>
     </tr>
     {% endfor %}
   </table>
-  <h2>Upload World</h2>
-  <form method="post" action="/worlds/upload" enctype="multipart/form-data" class="form-col">
-    <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
-    <label>world.json <input type="file" name="world_json" accept=".json" required></label>
-    <label>track.png <input type="file" name="track_png" accept="image/png" required></label>
-    <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
-    <button type="submit">Upload</button>
-  </form>
+
+  <details class="collapsible" id="wg-panel" {% if open_gen %}open{% endif %}>
+    <summary>生成 World</summary>
+    <div class="details-body">
+      <div class="form-section-title">图像底图（可视化放置起点 / 障碍 / 行人 / 雾区 / 二维码）</div>
+      <form id="wg-form" method="post" action="/worlds/generate" enctype="multipart/form-data">
+        <input type="hidden" name="mode" value="image">
+        <input type="hidden" name="world_meta" id="wg-meta" value="">
+        <div class="form-grid">
+          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+          <label>描述 <input name="description"></label>
+          <label>底图图片 <input type="file" id="wg-image-input" name="track_image" accept="image/*" required></label>
+          <label>现实宽度 width_m <input id="wg-width" name="width_m" type="number" step="any" min="0.05" value="6.0" required></label>
+          <label>现实高度 height_m <input id="wg-height" name="height_m" type="number" step="any" min="0.05" value="4.0" required></label>
+          <label>背景
+            <select name="background">
+              <option value="default">default</option>
+              <option value="stars">stars</option>
+              <option value="solar_system">solar_system</option>
+            </select>
+          </label>
+          <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
+        </div>
+        <div class="wg-hint" id="wg-size-hint"></div>
+        <div class="wg-editor">
+          <div class="wg-canvas-wrap">
+            <div class="wg-toolbar" id="wg-toolbar">
+              <button type="button" data-tool="none" class="small active">选择</button>
+              <button type="button" data-tool="start" class="small">起点</button>
+              <button type="button" data-tool="barrel" class="small">桶</button>
+              <button type="button" data-tool="box" class="small">箱</button>
+              <button type="button" data-tool="pedestrian" class="small">行人</button>
+              <button type="button" data-tool="fog" class="small">雾区</button>
+              <button type="button" data-tool="qr" class="small">二维码</button>
+              <button type="button" data-tool="waypoint" class="small">路径点</button>
+            </div>
+            <div id="wg-placeholder" class="wg-placeholder">选择底图后在此点击放置对象</div>
+            <canvas id="wg-canvas" width="800" height="500" style="display:none"></canvas>
+            <div class="wg-hint" id="wg-status"></div>
+          </div>
+          <div class="wg-panel" id="wg-panel-list"></div>
+        </div>
+        <div class="form-actions"><button type="submit">生成 World</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="collapsible" id="wg-shape-panel">
+    <summary>快速形状生成（无底图）</summary>
+    <div class="details-body">
+      <form method="post" action="/worlds/generate">
+        <input type="hidden" name="mode" value="shape">
+        <div class="form-grid">
+          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+          <label>描述 <input name="description"></label>
+          <label>width_m <input name="width_m" type="number" step="any" min="0.5" value="6.0" required></label>
+          <label>height_m <input name="height_m" type="number" step="any" min="0.5" value="4.0" required></label>
+          <label>形状
+            <select name="shape">
+              <option value="stadium">stadium</option>
+              <option value="oval">oval</option>
+            </select>
+          </label>
+          <label>lane_width_m <input name="lane_width_m" type="number" step="any" min="0.1" max="2" value="0.45"></label>
+          <label>背景
+            <select name="background">
+              <option value="default">default</option>
+              <option value="stars">stars</option>
+              <option value="solar_system">solar_system</option>
+            </select>
+          </label>
+          <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
+        </div>
+        <div class="form-actions"><button type="submit">生成 World</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="collapsible" {% if open_upload %}open{% endif %}>
+    <summary>上传 World</summary>
+    <div class="details-body">
+      <form method="post" action="/worlds/upload" enctype="multipart/form-data" class="form-col">
+        <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
+        <label>world.json <input type="file" name="world_json" accept=".json" required></label>
+        <label>track.png <input type="file" name="track_png" accept="image/png" required></label>
+        <label><input type="checkbox" name="overwrite" value="1"> Overwrite</label>
+        <button type="submit">Upload</button>
+      </form>
+    </div>
+  </details>
 </main>
 <footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>
 </body>

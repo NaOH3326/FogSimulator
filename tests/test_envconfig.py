@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from portal.envconfigs import (
-    builder_schema, create_envconfig_from_form, envconfig_from_form,
+    builder_schema, create_envconfig_from_form, delete_envconfig, envconfig_from_form,
     list_envconfigs, upload_envconfig, validate_envconfig_data,
 )
 from portal.validation import ValidationError
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _foggy():
     return json.loads(
-        (ROOT / "envconfigs_sample" / "foggy_demo.json").read_text())
+        (ROOT / "samples" / "envconfigs" / "foggy_demo.json").read_text())
 
 
 def test_envconfig_validation_and_resolution():
@@ -86,7 +86,7 @@ def test_envconfig_upload_and_listing(tmp_path):
     assert dest == tmp_path / "foggy_demo.json"
     items = list_envconfigs(tmp_path)
     assert len(items) == 1 and items[0]["name"] == "foggy_demo" and items[0]["valid"]
-    assert items[0]["summary"]["fog"] is True
+    assert items[0]["description"] == data["description"]
     with pytest.raises(ValidationError):
         upload_envconfig(tmp_path, "foggy_demo", json.dumps(data).encode())
     upload_envconfig(tmp_path, "foggy_demo", json.dumps(data).encode(), overwrite=True)
@@ -95,6 +95,10 @@ def test_envconfig_upload_and_listing(tmp_path):
     with pytest.raises(ValidationError):
         upload_envconfig(tmp_path, "..", json.dumps(data).encode())
     assert not list(tmp_path.glob(".*tmp*"))
+    delete_envconfig(tmp_path, "foggy_demo")
+    assert list_envconfigs(tmp_path) == []
+    with pytest.raises(ValidationError):
+        delete_envconfig(tmp_path, "foggy_demo")
 
 
 def test_worldgen_envconfig_fog_lighting_and_scene(sample_world, sample_vehicle):

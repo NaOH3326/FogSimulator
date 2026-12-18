@@ -7,6 +7,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +16,26 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from portal.sessions import SessionManager  # noqa: E402
+
+# Small synthetic world used only by the test-suite.
+TEST_WORLD = {
+    "schema_version": 1,
+    "id": "demo",
+    "track": {
+        "image": "track.png",
+        "width_m": 6.0,
+        "height_m": 4.0,
+        "start": {"x": 0.5, "y": 2.0, "yaw_rad": 0.0},
+        "finish": {"x": 5.5, "y": 2.0, "radius_m": 0.3},
+        "fog_polygons": [[[3.0, 1.0], [5.0, 1.0], [5.0, 3.0], [3.0, 3.0]]],
+    },
+    "obstacles": [
+        {"id": "b1", "type": "barrel", "x": 2.35, "y": 1.55,
+         "diameter_m": 0.30, "height_m": 0.50},
+        {"id": "box1", "type": "box", "x": 4.1, "y": 2.6,
+         "size_m": [0.4, 0.4, 0.5], "yaw_rad": 0.0},
+    ],
+}
 
 
 @pytest.fixture
@@ -26,22 +48,24 @@ def shm_root(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sample_world():
-    return json.loads((ROOT / "worlds_sample" / "demo" / "world.json").read_text())
+    return copy.deepcopy(TEST_WORLD)
 
 
 @pytest.fixture
 def sample_vehicle():
-    return json.loads((ROOT / "vehicles_sample" / "demo_car.json").read_text())
+    return json.loads((ROOT / "samples" / "vehicles" / "demo_car.json").read_text())
 
 
 @pytest.fixture
 def data_dir(tmp_path, sample_world, sample_vehicle):
     d = tmp_path / "data"
     (d / "worlds" / "demo").mkdir(parents=True)
-    shutil.copy2(ROOT / "worlds_sample" / "demo" / "world.json", d / "worlds" / "demo" / "world.json")
-    shutil.copy2(ROOT / "worlds_sample" / "demo" / "track.png", d / "worlds" / "demo" / "track.png")
+    (d / "worlds" / "demo" / "world.json").write_text(json.dumps(sample_world))
+    png = cv2.imencode(".png", np.full((40, 60), 200, dtype=np.uint8))[1].tobytes()
+    (d / "worlds" / "demo" / "track.png").write_bytes(png)
     (d / "vehicles").mkdir(parents=True)
-    shutil.copy2(ROOT / "vehicles_sample" / "demo_car.json", d / "vehicles" / "demo_car.json")
+    shutil.copy2(ROOT / "samples" / "vehicles" / "demo_car.json",
+                 d / "vehicles" / "demo_car.json")
     return d
 
 
