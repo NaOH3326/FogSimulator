@@ -24,7 +24,8 @@ FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用�
 - 上传代码后自动编译，编译成功后自动运行；
 - 编译错误或程序崩溃时杀死程序并停止仿真，但保留只读终端提示；
 - 退出 session 时清理全部会话数据；
-- 服务对公网开放，但只允许可信用户进入。
+- 服务对公网开放，但只允许可信用户进入；
+- 提供 agent headless HTTP 运行模式：本地什么都不用装，只通过 HTTP 上传代码并拿回仿真数据。
 
 ## 2. 已定决策
 
@@ -52,6 +53,7 @@ FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用�
 | 硬件 | 22GB DDR5 + AMD AI 7 H350，优先硬件渲染，初始 `MAX_SESSIONS=2` |
 | 仿真模式 | 默认 `WEBOTS_MODE=realtime`；headless/参数迭代可用 `WEBOTS_MODE=fast` |
 | 遥测通道 | 新增 `GET_TELEMETRY` 及 `c_api_get_telemetry` / `py_api.c_api_get_telemetry`，提供真值位姿、仿真时间、帧序号；不向沙箱暴露 `state.bin` |
+| Agent headless API | 新增纯 HTTP 的 headless 运行接口：上传源码/压缩包 -> 服务器编译并 headless 快速运行 -> 返回 JSON/JSONL 遥测、日志和可选帧数据；代理本地无需 SDK/Webots/工具链 |
 | 外部连接 | 不保留 |
 
 ## 3. 总体架构
@@ -276,6 +278,48 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - 同一 session 同时只允许一个受控用户程序连接；
 - 退出 session 需要显式按钮；浏览器直接关闭页面无法可靠区分刷新与离开，可辅以心跳超时清理。
 
+## 6.5 Agent headless HTTP 运行模式
+
+目标：agent / 用户在本地没有任何 Webots、编译器、SDK、Unix socket 或共享内存，只需要一个 HTTP 客户端（curl、Python requests、agent 的工具调用）即可自动上传代码并快速拿到仿真数据。
+
+```text
+本地 agent（只有 HTTP 客户端）
+  -> POST /api/v1/headless/runs (multipart 源码/压缩包 + manifest + world/vehicle/env)
+  -> 服务器：安全解压 -> nsjail 编译 -> headless Webots 会话 -> nsjail 运行用户程序
+  -> 服务器侧采集遥测、日志、可选相机帧
+  -> 返回 job_id；轮询或等待完成
+  -> GET /api/v1/headless/runs/{job_id}/result     JSON 摘要/遥测/日志
+  -> GET /api/v1/headless/runs/{job_id}/telemetry.jsonl
+  -> GET /api/v1/headless/runs/{job_id}/frames.zip?stride=N
+  -> GET /api/v1/headless/runs/{job_id}/logs
+```
+
+约定：
+
+- 认证：可信用户使用 HTTPS + API key（`Authorization: Bearer <key>`）或登录态；API key 从服务端环境变量读取，不写入 URL；
+- 前置能力：依赖阶段 2/3 的 workspace 上传、manifest、nsjail 编译/运行和 session 自动启动；
+- 运行模式：默认使用 Webots `--batch` + Xvfb 的 headless 会话，不启用浏览器；批量参数迭代允许 `WEBOTS_MODE=fast`；
+- 用户代码仍通过当前会话的 `api.sock` 自动连接，使用已有 `c_api` / `py_api`；
+- 服务端采集器独立于用户程序读取 `state.bin` 的 raw 元数据和帧数据，生成：
+  - `telemetry.jsonl`：每帧 `seq`、`step_ctr`、`sim_time_ns`、`capture_ns`、`pose_x`、`pose_y`、`pose_yaw`；
+  - 可选 `frames.zip`：按 `seq` 命名的 JPEG 帧，可按 `stride` 抽样；
+  - `compile.log`、`controller.log`、退出码、仿真时间、帧数；
+- 默认建议返回值：
+  - `status`：`ok` / `compile_error` / `runtime_error` / `timeout`；
+  - `telemetry`（JSONL）和可选 `frames`（zip）；
+  - `result` JSON 包含元数据、编译/运行摘要和各数据下载 URL；
+- 快速性：
+  - 源码上传、编译、Webots 启动、运行和返回数据的总延迟需要记录；
+  - 初期每个 job 使用独立 headless 会话，保留后续复用/warm worker 的优化空间；
+  - 编译失败或程序崩溃快速返回错误和日志，不等待完整超时；
+  - 用户可通过请求参数指定最大仿真时间、最大帧数、是否返回帧、帧抽样间隔和相机配置；
+- 结果保留：
+  - job 目录保留有限时间（例如 1 小时或固定数量），供 agent 下载；
+  - 过期后清理 workspace、产物、telemetry、frames、日志和临时会话；
+- 与已有 `GET_TELEMETRY` 的区别：
+  - `GET_TELEMETRY` 是会话内部程序使用的 live 通道；
+  - `/api/v1/headless/runs` 是本地无环境 agent 的服务器端编译 + 运行 + 结果打包接口。
+
 ## 7. Shell 与页面
 
 - Session 页面将只读终端与 Algo View / 回传并排放置；
@@ -399,6 +443,17 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [ ] 进程组、孤儿进程和退出 session 全量清理；
 - [ ] `controller.log` 捕获和展示。
 
+### 阶段 3.5：Agent headless HTTP API
+
+- [ ] 设计并实现 `/api/v1/headless/runs` 提交、状态查询和结果/遥测/帧/日志下载接口；
+- [ ] API key 认证（HTTPS + Bearer token）与速率/并发限制；
+- [ ] 复用阶段 2/3 的编译沙箱和运行沙箱；
+- [ ] headless 会话自动启动（无浏览器），支持 `WEBOTS_MODE=fast`；
+- [ ] 服务端采集器生成 `telemetry.jsonl` 和可选 `frames.zip`；
+- [ ] 快速失败：编译错误/程序崩溃立即返回日志；
+- [ ] job 结果 TTL 和磁盘清理；
+- [ ] 提供 curl/Python 最小示例，并验证本地无依赖 agent 流程。
+
 ### 阶段 4：只读 Shell 与会话页面
 
 - [ ] Dockerfile 增加 ttyd；
@@ -431,5 +486,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - 只读终端的显示内容（提示符、编译日志、运行日志如何注入）需要在实现时确定接口；
 - C/C++ 用户代码只使用标准库的边界需要写入用户文档并在编译错误中提示；
 - 录像的默认分辨率、帧率、编码格式和并发策略需要在实现时结合 H350 性能确定；
-- 公网 HTTPS 终端/反向代理组件（Caddy 或 Nginx）和登录限流的具体实现需要落地。
+- 公网 HTTPS 终端/反向代理组件（Caddy 或 Nginx）和登录限流的具体实现需要落地；
+- headless job 的 Webots 启动开销、`fast` 模式实际加速比、帧返回大小和结果 TTL 需要实测后定默认值；
+- agent API 的鉴权建议使用独立 API key（不暴露登录密码），并限制单次 job 的最大源码大小、运行时间、输出日志和帧数量。
 
