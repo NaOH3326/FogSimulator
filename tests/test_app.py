@@ -26,7 +26,8 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert r.status_code == 200 and "FogSim" in r.text and "demo" in r.text
         assert "designed by" in r.text and "钠的水溶液" in r.text
         css = client.get("/static/style.css").text
-        assert ".views { display: flex; flex-direction: column;" in css
+        assert ".views-grid {" in css
+        assert ".views-row.bottom {" in css
         r = client.get("/worlds")
         assert r.status_code == 200 and "demo" in r.text
         assert "/worlds/demo/track.png" in r.text

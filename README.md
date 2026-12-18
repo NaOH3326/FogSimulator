@@ -1,6 +1,6 @@
 # FogSim v2
 
-FogSim 是一个基于 Webots 的智能车仿真平台。在浏览器里可以创建会话、查看自由相机与车载相机画面，用户程序通过会话内部 Unix socket 读取相机 JPEG 和 IMU、控制小车，也可以回传自己的调试图像。环境与传感器扰动通过 envconfig 配置，默认是理想世界。平台支持 AMD/Intel 核显硬件渲染，没有可用 GPU 时会自动回退软件渲染。
+FogSim 是一个基于 Webots 的智能车仿真平台。在浏览器里可以创建会话、查看自由相机与车载相机画面，用户程序通过会话内部 Unix socket 读取相机 JPEG 和 IMU、控制小车，也可以回传自己的调试图像。环境与传感器扰动通过 envconfig 配置，默认是理想世界。平台支持 AMD/Intel 核显硬件渲染（使用 `compose.gpu.yaml` 映射 `/dev/dri`），没有可用 GPU 时会通过 Mesa llvmpipe 自动回退软件 OpenGL；不要漏加 GPU 覆盖文件，否则有核显也会走软件渲染。上传验证可先用 `examples/upload_verify.py`。
 
 > designed by 钠的水溶液
 

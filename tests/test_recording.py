@@ -108,5 +108,8 @@ def test_recording_http_routes(data_dir, shm_root, monkeypatch):
         assert client.get(f"/s/{sid}/recordings/notfound.mp4").status_code == 404
         page = client.get(f"/s/{sid}")
         assert rec["name"] in page.text and "Start Recording" in page.text
+        for marker in ("views-grid", "views-row bottom", "shell-card",
+                       "algo-card", 'id="shell-view"'):
+            assert marker in page.text
         ext.close()
         buf.close()

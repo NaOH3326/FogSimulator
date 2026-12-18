@@ -474,7 +474,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [x] 提供 Caddy 反向代理示例（`docker/Caddyfile.example`）与 HTTPS 部署说明；生产域名/证书与防火墙策略由部署者配置；
 - [x] 登录失败限流（`FOGSIM_LOGIN_RATE_LIMIT` / 窗口 300s）与 `SameSite=Lax` / `HttpOnly` / `FOGSIM_COOKIE_SECURE` Cookie 选项；
 - [x] 更新现有测试并增加 UDS/编译/运行/录像/日志/清理/headless 测试；
-- [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前容器为 software 渲染回退）；
+- [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前开发机已用 Intel 核显 renderD128 实测 hardware 渲染；H350 目标机待测）；
 - [x] 更新各模块 README 和运行文档。
 
 ## 13. 待确认与风险

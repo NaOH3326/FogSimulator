@@ -131,33 +131,53 @@ button.small { padding: 4px 8px; font-size: 0.82rem; border-radius: 6px; }
 }
 .chip code, .chip a { color: #d7ecff; }
 .chip b { color: #eaf4ff; font-weight: 600; }
-.views { display: flex; flex-direction: column; gap: 18px; margin-top: 14px; }
+.views-grid {
+  display: grid;
+  gap: 14px;
+  margin: 14px auto 0;
+  max-width: 1080px;
+  width: 100%;
+}
+.views-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.views-row.bottom {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 0.85fr);
+}
 .view-card {
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 12px;
+  padding: 10px 12px 12px;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
 }
-.view-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 2px 10px; }
-.view-head h2 { margin: 0; }
-.view-head .hint { color: var(--muted); font-size: 0.85rem; }
-.views img {
+.view-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 2px 8px; }
+.view-head h2 { margin: 0; font-size: 1.02rem; }
+.view-head .hint { color: var(--muted); font-size: 0.8rem; }
+.views-grid img {
   display: block;
   width: 100%;
+  max-height: 250px;
   height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
   background: #000;
   border: 1px solid #31425d;
   border-radius: 10px;
   user-select: none;
   -webkit-user-drag: none;
 }
-#free-view { cursor: grab; }
+#free-view { width: 100%; max-height: 250px; overflow: hidden; cursor: grab; }
 #free-view:active { cursor: grabbing; }
 .shell-view {
-  margin: 10px 0 4px;
+  margin: 0;
   padding: 10px 12px;
-  max-height: 320px;
+  height: 250px;
+  max-height: none;
   overflow: auto;
   background: #050a12;
   border: 1px solid var(--line);
@@ -167,11 +187,12 @@ button.small { padding: 4px 8px; font-size: 0.82rem; border-radius: 6px; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+.algo-card .algo-stage { width: 100%; aspect-ratio: 16 / 9; min-height: 0; }
 .algo-stage {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  min-height: 240px;
+  min-height: 0;
   background: #000;
   border: 1px solid #31425d;
   border-radius: 10px;
@@ -310,6 +331,12 @@ input[type="range"] {
   margin-top: 24px;
 }
 .site-footer strong { color: #dce9ff; font-weight: 600; }
+@media (max-width: 900px) {
+  .views-row, .views-row.bottom { grid-template-columns: 1fr; }
+  .algo-card { max-width: 420px; width: 100%; }
+  .views-grid img, #free-view, .shell-view { max-height: 230px; }
+  .shell-view { height: 230px; }
+}
 @media (max-width: 640px) {
   header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
   .credit { width: 100%; }

@@ -51,10 +51,6 @@
       <span class="hint">编译成功后自动运行；输出见 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a> 与 <a href="/s/{{ sid }}/shell">shell</a></span>
     </form>
   </details>
-  <details class="collapsible" id="shell-panel" open>
-    <summary>只读 Shell</summary>
-    <pre id="shell-view" class="shell-view" data-sid="{{ sid }}">loading…</pre>
-  </details>
   <div class="actions">
     <form method="post" action="/s/{{ sid }}/pause" class="inline"><button>Pause</button></form>
     <form method="post" action="/s/{{ sid }}/resume" class="inline"><button>Resume</button></form>
@@ -73,36 +69,47 @@
     </span>
   </div>
   {% endif %}
-  <div class="views">
-    <section class="view-card">
-      <div class="view-head">
-        <h2>Free View</h2>
-        <span class="hint">拖动旋转 · 右键平移 · 滚轮缩放</span>
-      </div>
-      <div id="free-view" data-sid="{{ sid }}">
-        <img src="/s/{{ sid }}/free.mjpg" draggable="false" alt="free view">
-      </div>
-    </section>
-    <section class="view-card">
-      <div class="view-head">
-        <h2>Camera View</h2>
-        <span class="hint">车载相机</span>
-      </div>
-      <img src="/s/{{ sid }}/cam.mjpg" draggable="false" alt="camera view">
-    </section>
-    <section class="view-card" id="algo-view" data-sid="{{ sid }}"
-             data-state-url="/s/{{ sid }}/user/state">
-      <div class="view-head">
-        <h2>下位机回传 / Algo View</h2>
-        <span class="signal-info" id="algo-info">waiting…</span>
-      </div>
-      <div class="algo-stage no-signal">
-        <img src="/s/{{ sid }}/user.mjpg" draggable="false" alt="algo view">
-        <div class="no-signal-overlay">
-          <div><b>NO SIGNAL</b><span>等待回传图像…</span></div>
+  <div class="views-grid">
+    <div class="views-row top">
+      <section class="view-card">
+        <div class="view-head">
+          <h2>Free View</h2>
+          <span class="hint">拖动旋转 · 右键平移 · 滚轮缩放</span>
         </div>
-      </div>
-    </section>
+        <div id="free-view" data-sid="{{ sid }}">
+          <img src="/s/{{ sid }}/free.mjpg" draggable="false" alt="free view">
+        </div>
+      </section>
+      <section class="view-card">
+        <div class="view-head">
+          <h2>Camera View</h2>
+          <span class="hint">车载相机</span>
+        </div>
+        <img src="/s/{{ sid }}/cam.mjpg" draggable="false" alt="camera view">
+      </section>
+    </div>
+    <div class="views-row bottom">
+      <section class="view-card shell-card" id="shell-panel">
+        <div class="view-head">
+          <h2>只读 Shell</h2>
+          <span class="hint">编译输出 · 程序 stdout/stderr · 服务端提示</span>
+        </div>
+        <pre id="shell-view" class="shell-view" data-sid="{{ sid }}">loading…</pre>
+      </section>
+      <section class="view-card algo-card" id="algo-view" data-sid="{{ sid }}"
+               data-state-url="/s/{{ sid }}/user/state">
+        <div class="view-head">
+          <h2>下位机回传</h2>
+          <span class="signal-info" id="algo-info">waiting…</span>
+        </div>
+        <div class="algo-stage no-signal">
+          <img src="/s/{{ sid }}/user.mjpg" draggable="false" alt="algo view">
+          <div class="no-signal-overlay">
+            <div><b>NO SIGNAL</b><span>等待回传图像…</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </main>
 <footer class="site-footer">FogSim · designed by <strong>钠的水溶液</strong></footer>

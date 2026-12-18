@@ -72,6 +72,21 @@ Docker 默认 seccomp 会阻止 `unshare()`，因此 `compose.yaml` 为服务设
 
 `compose.gpu.yaml` 会映射 `/dev/dri`。worker 在 `auto` 或 `hardware` 模式下检查 `vglrun` 和可写的 `/dev/dri/renderD*`，条件满足就通过 VirtualGL 和 EGL 运行 Webots，否则回退软件渲染。实际使用的渲染器和原因会写进会话的 `session.json` 与 `worker.log`。
 
+注意：**OpenGL 不是只有显卡才能提供**。没有可用 GPU 时，Mesa 的 llvmpipe 仍提供完整的软件 OpenGL，Webots 仍能运行，只是渲染慢；这种回退不代表系统没有 OpenGL。反过来，机器有核显但容器启动时没有叠加 `compose.gpu.yaml`，容器里就没有 `/dev/dri`，worker 也会自动走软件渲染。
+
+当前这台机器实测同时有：
+
+- Intel Raptor Lake-S UHD Graphics 核显：`/dev/dri/renderD128`（i915）
+- NVIDIA RTX 5070 Ti Mobile 独显：`/dev/dri/renderD129`
+
+之前是软件渲染，就是因为启动命令少写了 `-f compose.gpu.yaml`，`ls /dev/dri` 在容器里不存在。叠加 GPU 覆盖后实测 `renderer=hardware (auto hardware (/dev/dri/renderD128))`，Webots 通过 `vglrun -d egl` 使用 Intel 核显。启动命令：
+
+```bash
+FOGSIM_WEB_PORT=18000 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+```
+
+直接使用 NVIDIA 硬解需要 nvidia-container-toolkit 以及宿主机 NVIDIA 用户态驱动库；当前镜像默认走 Intel/AMD Mesa + VirtualGL 路径。
+
 如果 render node 对容器内用户不可读，可以在 compose 覆盖文件里给容器加上宿主机的 render 或 video 用户组。
 
 ## 维护与排查
