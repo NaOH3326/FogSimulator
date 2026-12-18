@@ -26,7 +26,7 @@ FOGSIM_RENDERER=software docker compose up -d
 2. 等会话状态变成 `running`，会话页会显示会话标识、API 地址、API Token、所用环境、渲染器和日志入口。
 3. 会话页的三个视图上下排列：Free View 是自由相机，左键环绕、右键平移、滚轮缩放，不受雾影响；Camera View 是车载相机画面，与 `GET_FB` 返回的 JPEG 同源；Algo View 显示下位机通过 `PUT_PROC` 推回的处理结果，没有数据或超时的时候显示 NO SIGNAL。
 4. 页面按钮可以暂停、恢复、复位和停止会话。会话列表里可以删除已结束的记录；运行中的会话可以先 Stop & Delete，也可以用 Clear finished 清理全部已结束会话。
-5. 会话页下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，上传会完全覆盖会话 `workspace/` 并自动编译，但不会自动运行。编译成功后点击“运行程序”启动用户代码；代码的编译/运行与仿真器独立，不会自动停止或 Reset 仿真，是否 Reset 由用户自行点击 Reset 决定。输出进入 `controller.log` 和只读 Shell 面板（与 agent 通过 HTTP 读取的 `/s/<sid>/shell` 相同）。
+5. 会话页下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，上传会完全覆盖会话 `workspace/` 并自动编译，但不会自动运行。编译成功后点击“运行程序”启动用户代码；“停止程序”只停止当前用户程序，不停止仿真，停止后可直接重新“运行程序”。代码的编译/运行与仿真器独立，不会自动停止或 Reset 仿真，是否 Reset 由用户自行点击 Reset 决定。输出进入 `controller.log` 和只读 Shell 面板（与 agent 通过 HTTP 读取的 `/s/<sid>/shell` 相同）。
 6. 会话页可以 Start Recording（一次同时录制 Free View、Camera View 和下位机回传，生成 3 个 mp4 文件供选择下载），录像保存到会话目录并在退出会话时清理；agent 可以用 `/api/v1/headless/runs` 提交代码并通过 HTTP 读取 shell/日志，说明见 [docs/HEADLESS_AGENT.md](docs/HEADLESS_AGENT.md)。上传验证可先用 `examples/upload_verify.py`；老赛道 demo 可上传 `user/examples/py/lap_demo.py`，C 版可上传 `examples/lap_demo_c_upload.zip`。
 
 会话日志在 `data/sessions/<sid>/` 下，包括 `worker.log`、`webots.log`、行人碰撞记录 `events.log` 和编译日志 `compile.log`。运行数据统一放在 `data/`，首次启动时会从 `samples/` 补全缺失的内置样例。

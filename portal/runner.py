@@ -185,14 +185,14 @@ class ProgramProcess:
         stopped = False
         deadline = self._started_at + max(0.1, timeout)
         while True:
-            rc = self._proc.poll()
-            if rc is not None:
-                returncode = int(rc)
-                break
             if self._stop_event.is_set():
                 stopped = True
                 _kill_group(self._proc)
                 returncode = self._wait_after_kill()
+                break
+            rc = self._proc.poll()
+            if rc is not None:
+                returncode = int(rc)
                 break
             if time.monotonic() >= deadline:
                 timed_out = True

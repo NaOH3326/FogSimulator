@@ -883,6 +883,9 @@ def run_demo(socket_path: str, session: str, *, speed: float = 2.0,
     finish_pending = False
     pending_dist = 0.0
     dist_tot = 0.0
+    odom_x = 0.0
+    odom_y = 0.0
+    odom_yaw = 0.0
     last_left_cmd = 0.0
     last_right_cmd = 0.0
     last_err = 0.0
@@ -932,6 +935,10 @@ def run_demo(socket_path: str, session: str, *, speed: float = 2.0,
             if dt_sim > 0.0:
                 path_map.advance(ds, dpsi)
                 dist_tot += abs(ds)
+                mid = odom_yaw + 0.5 * dpsi
+                odom_x += ds * math.cos(mid)
+                odom_y += ds * math.sin(mid)
+                odom_yaw += dpsi
             path_map.add_observations(obs.raw_centers)
             servo_cmd, v_des, mode = ctrl.control(
                 obs, path_map, odom.v, yaw_rate=odom.last_gz)
@@ -963,7 +970,11 @@ def run_demo(socket_path: str, session: str, *, speed: float = 2.0,
                 else:
                     low_frames = 0
             else:
-                if obs.finish_score > 0.18 and elapsed > 5.0:
+                # Only accept the start/finish zebra after returning near the
+                # starting pose; complex tracks contain other zebra-like marks.
+                near_start = math.hypot(odom_x, odom_y) < 1.8
+                if (obs.finish_score > 0.18 and elapsed > 5.0
+                        and near_start and dist_tot > 4.0):
                     finish_hits += 1
                 else:
                     finish_hits = 0

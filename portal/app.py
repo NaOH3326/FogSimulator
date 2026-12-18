@@ -603,6 +603,21 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
             return HTMLResponse(html.escape(str(exc)), status_code=500)
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
+    @app.post("/s/{sid}/stop-program")
+    async def session_stop_program(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            row = manager.get_active_by_sid(sid)
+            if row is None:
+                return HTMLResponse("no active session", status_code=404)
+            stopped = await asyncio.to_thread(manager.stop_program, sid, True)
+            if stopped:
+                manager._append_shell(sid, "[program] stopped by user")
+        except SessionNotFound:
+            return HTMLResponse("no active session", status_code=404)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
+
     # -- MJPEG ------------------------------------------------------------
     def _session_env_quality_cap(sid: str) -> int:
         try:

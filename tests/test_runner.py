@@ -238,3 +238,36 @@ def test_session_upload_compiles_then_manual_run_and_shell(
         shell2 = client.get(f"/s/{sid}/shell")
         assert "compile_error" in shell2.text and "error:" in shell2.text
         assert client.post(f"/s/{sid}/run").status_code == 409
+
+
+def test_stop_program_without_touching_simulation_and_rerun(
+        data_dir, shm_root, monkeypatch, sdk_dir):
+    monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
+    monkeypatch.setenv("FOGSIM_SANDBOX", "local")
+    monkeypatch.setenv("FOGSIM_SDK_DIR", str(sdk_dir))
+    monkeypatch.setenv("FOGSIM_SHM_DIR", str(shm_root))
+    app = create_app(data_dir=str(data_dir))
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.post("/login", data={"password": "pw"}).status_code == 303
+        mgr = app.state.manager
+        mgr._spawn = SpawnRecorder(pid=555002)
+        r = client.post("/sessions/new",
+                        data={"world": "demo", "vehicle": "demo_car"})
+        assert r.status_code == 303
+        sid = r.headers["location"].removeprefix("/s/")
+        mgr._update_status(sid, "running", ("starting",))
+        src = b"import time\nprint('long-started', flush=True)\ntime.sleep(30)\n"
+        assert client.post(f"/s/{sid}/upload",
+                           files={"file": ("app.py", src, "text/plain")}).status_code == 303
+        for _ in range(2):
+            assert client.post(f"/s/{sid}/run").status_code == 303
+            assert wait_for(
+                lambda: (mgr.program_info(sid) or {}).get("status") == "running",
+                5.0)
+            assert client.post(f"/s/{sid}/stop-program").status_code == 303
+            info = mgr.wait_program(sid, timeout=5.0)
+            assert info["status"] == "stopped", info
+            assert mgr.get_by_sid(sid)["status"] == "running"
+        shell = client.get(f"/s/{sid}/shell").text
+        assert "[program] stopped by user" in shell
+        assert shell.count("=== run: python3 -u app.py ===") >= 2
