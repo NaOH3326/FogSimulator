@@ -1,0 +1,10 @@
+# Example Caddy reverse proxy for FogSim.
+# Run with: FOGSIM_DOMAIN=fogsim.example.com docker compose -f compose.yaml -f compose.caddy.yaml up -d
+# or point an existing Caddy at fogsim:8000 on the same Docker network.
+{$FOGSIM_DOMAIN:fogsim.example.com} {
+    encode zstd gzip
+    reverse_proxy fogsim:8000
+    header {
+        -Server
+    }
+}

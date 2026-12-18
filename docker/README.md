@@ -64,6 +64,10 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 
 Docker 默认 seccomp 会阻止 `unshare()`，因此 `compose.yaml` 为服务设置了 `seccomp:unconfined`，让 nsjail/bubblewrap 能在用户命名空间中运行；公网只暴露 portal 的 HTTPS，不暴露沙箱端口或进程。`FOGSIM_SANDBOX=auto` 会依次探测 nsjail 和 bubblewrap；如果目标内核不允许命名空间，可以临时改为 `local` 仅做开发调试，不要用于公网。容器入口降权到 `FOGSIM_UID:FOGSIM_GID` 后运行，确保沙箱内编译产物与宿主 `data/` 权限一致。
 
+## HTTPS 反向代理
+
+公网部署时只暴露反向代理的 443，`fogsim` 的 8000 不要直接映射到公网；外部 TCP 31000 只开放给受控板卡网络/防火墙。仓库提供 `docker/Caddyfile.example`，Caddy 将 HTTPS 转发到 `fogsim:8000`。启用 HTTPS 后设置 `FOGSIM_COOKIE_SECURE=1`，并按需调整 `FOGSIM_PUBLIC_HOST` 与 `FOGSIM_PASSWORD`（强密码）。
+
 ## 硬件渲染
 
 `compose.gpu.yaml` 会映射 `/dev/dri`。worker 在 `auto` 或 `hardware` 模式下检查 `vglrun` 和可写的 `/dev/dri/renderD*`，条件满足就通过 VirtualGL 和 EGL 运行 Webots，否则回退软件渲染。实际使用的渲染器和原因会写进会话的 `session.json` 与 `worker.log`。

@@ -471,7 +471,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 ### 阶段 6：公网安全、测试与部署
 
-- [ ] HTTPS 反向代理部署示例（Caddy/Nginx；登录限流已实现，反向代理配置待纳入仓库）；
+- [x] 提供 Caddy 反向代理示例（`docker/Caddyfile.example`）与 HTTPS 部署说明；生产域名/证书与防火墙策略由部署者配置；
 - [x] 登录失败限流（`FOGSIM_LOGIN_RATE_LIMIT` / 窗口 300s）与 `SameSite=Lax` / `HttpOnly` / `FOGSIM_COOKIE_SECURE` Cookie 选项；
 - [x] 更新现有测试并增加 UDS/编译/运行/录像/日志/清理/headless 测试；
 - [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前容器为 software 渲染回退）；

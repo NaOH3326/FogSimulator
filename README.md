@@ -26,7 +26,8 @@ FOGSIM_RENDERER=software docker compose up -d
 2. 等会话状态变成 `running`，会话页会显示会话标识、API 地址、API Token、所用环境、渲染器和日志入口。
 3. 会话页的三个视图上下排列：Free View 是自由相机，左键环绕、右键平移、滚轮缩放，不受雾影响；Camera View 是车载相机画面，与 `GET_FB` 返回的 JPEG 同源；Algo View 显示下位机通过 `PUT_PROC` 推回的处理结果，没有数据或超时的时候显示 NO SIGNAL。
 4. 页面按钮可以暂停、恢复、复位和停止会话。会话列表里可以删除已结束的记录；运行中的会话可以先 Stop & Delete，也可以用 Clear finished 清理全部已结束会话。
-5. 会话页下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，上传会完全覆盖会话 `workspace/`；点击“编译”后在沙箱中构建，结果显示在 `compile.log`，构建元数据写入 `build.json`。自动运行和只读 shell 会在后续阶段接入。
+5. 会话页下方的“代码上传与编译”面板可以上传单个源码文件或 zip/tar 压缩包，上传会完全覆盖会话 `workspace/`；编译成功后服务器在沙箱中自动运行程序，输出进入 `controller.log` 和只读 Shell 面板（与 agent 通过 HTTP 读取的 `/s/<sid>/shell` 相同）。程序结束或编译失败会停止仿真并保留只读 shell/日志，状态回到 `idle`，可以重新上传。
+6. 会话页可以 Start/Stop Recording（FFmpeg 服务端录制 Camera View），录像保存到会话目录并在退出会话时清理；agent 可以用 `/api/v1/headless/runs` 提交代码并通过 HTTP 读取 shell/日志，说明见 [docs/HEADLESS_AGENT.md](docs/HEADLESS_AGENT.md)。
 
 会话日志在 `data/sessions/<sid>/` 下，包括 `worker.log`、`webots.log`、行人碰撞记录 `events.log` 和编译日志 `compile.log`。运行数据统一放在 `data/`，首次启动时会从 `samples/` 补全缺失的内置样例。
 
