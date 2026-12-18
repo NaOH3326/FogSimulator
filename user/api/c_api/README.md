@@ -1,8 +1,8 @@
 # c_api
 
-面向用户程序的统一 C 接口，包含 5 个 init 和 5 个操作函数。
+面向用户程序的统一 C 接口，包含 6 个 init 和 6 个操作函数。
 
-- `c_api.h`：精简错误码 `err_code_t`、5 个 init、5 个操作函数声明，以及后端句柄头选择。
+- `c_api.h`：精简错误码 `err_code_t`、6 个 init、6 个操作函数声明，以及后端句柄头选择。
 - `sim/c_api_handles.h`：模拟器后端的 param/runtime/handle 定义。
 - `sim/c_api_sim.c`：模拟器实现，内部调用 `sim_api`。
 - `car/c_api_handles.h`：实车类型名占位。
@@ -25,6 +25,7 @@ c_api_servo_init / c_api_set_servo
 c_api_imu_init   / c_api_get_imu
 c_api_fb_init    / c_api_get_fb
 c_api_processed_init / c_api_send_processed
+c_api_telemetry_init / c_api_get_telemetry
 ```
 
 init 签名统一为：

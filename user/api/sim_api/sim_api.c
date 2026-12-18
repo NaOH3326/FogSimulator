@@ -25,8 +25,10 @@
 #define SIM_TYPE_GET_IMU 0x11u
 #define SIM_TYPE_CAM_INIT 0x12u
 #define SIM_TYPE_PUT_PROC 0x13u
+#define SIM_TYPE_GET_TELEMETRY 0x14u
 #define SIM_TYPE_FB 0x81u
 #define SIM_TYPE_IMU 0x82u
+#define SIM_TYPE_TELEMETRY 0x83u
 #define SIM_TYPE_ERROR 0x8Fu
 #define SIM_TYPE_CAM_INIT_OK 0x92u
 
@@ -561,6 +563,51 @@ int32_t sim_api_get_imu(sim_api_ctx_t* ctx, sim_api_imu_t* imu) {
         goto done;
     }
     rc = SIM_API_ERR_IMU;
+done:
+    if (is_transport_error(rc)) conn->broken = 1;
+    pthread_mutex_unlock(&conn->lock);
+    return rc;
+}
+
+int32_t sim_api_get_telemetry(sim_api_ctx_t* ctx, sim_api_telemetry_t* telemetry) {
+    if (!ctx || !ctx->conn) return SIM_API_ERR_NULL_PTR;
+    if (!telemetry) return SIM_API_ERR_NULL_PTR;
+    sim_conn_t* conn = ctx->conn;
+    pthread_mutex_lock(&conn->lock);
+    if (conn->broken) {
+        pthread_mutex_unlock(&conn->lock);
+        return SIM_API_ERR_BROKEN;
+    }
+    int32_t rc = send_frame(conn->fd, SIM_TYPE_GET_TELEMETRY, NULL, 0);
+    if (rc != SIM_API_OK) goto done;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        uint8_t type = 0;
+        uint8_t* payload = NULL;
+        uint32_t plen = 0;
+        rc = read_frame(conn->fd, &type, &payload, &plen);
+        if (rc != SIM_API_OK) goto done;
+        if (type == SIM_TYPE_ERROR) {
+            rc = map_error_payload(payload, plen);
+            free(payload);
+            goto done;
+        }
+        if (type != SIM_TYPE_TELEMETRY || plen != 40) {
+            free(payload);
+            continue;
+        }
+        telemetry->seq = rd_u32le(payload + 0);
+        telemetry->step_ctr = rd_u32le(payload + 4);
+        telemetry->sim_time_ns = rd_u64le(payload + 8);
+        telemetry->capture_ns = rd_u64le(payload + 16);
+        telemetry->pose_x = rd_f32le(payload + 24);
+        telemetry->pose_y = rd_f32le(payload + 28);
+        telemetry->pose_yaw = rd_f32le(payload + 32);
+        telemetry->reserved = rd_u32le(payload + 36);
+        free(payload);
+        rc = SIM_API_OK;
+        goto done;
+    }
+    rc = SIM_API_ERR_FRAME;
 done:
     if (is_transport_error(rc)) conn->broken = 1;
     pthread_mutex_unlock(&conn->lock);

@@ -21,4 +21,8 @@ typedef struct c_api_processed_param c_api_processed_param_t;
 typedef struct c_api_processed_runtime c_api_processed_runtime_t;
 typedef struct c_api_processed_handle c_api_processed_handle_t;
 
+typedef struct c_api_telemetry_param c_api_telemetry_param_t;
+typedef struct c_api_telemetry_runtime c_api_telemetry_runtime_t;
+typedef struct c_api_telemetry_handle c_api_telemetry_handle_t;
+
 #endif

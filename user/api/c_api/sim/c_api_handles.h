@@ -103,4 +103,25 @@ typedef struct {
     c_api_processed_runtime_t *object_runtime;
 } c_api_processed_handle_t;
 
+typedef struct {
+    const c_api_sim_config_t *config;
+} c_api_telemetry_param_t;
+
+typedef struct {
+    uint32_t seq;          /**< 输出：位姿对应的相机帧序号 */
+    uint32_t step_ctr;     /**< 输出：仿真步计数 */
+    uint64_t sim_time_ns;  /**< 输出：当前仿真时间 */
+    uint64_t capture_ns;   /**< 输出：位姿帧捕获时间 */
+    float pose_x;          /**< 输出：世界坐标 x（米） */
+    float pose_y;          /**< 输出：世界坐标 y（米） */
+    float pose_yaw;        /**< 输出：航向角（弧度，正为左转） */
+    uint32_t reserved;
+    void *sim_ctx;
+} c_api_telemetry_runtime_t;
+
+typedef struct {
+    c_api_telemetry_param_t *object_param;
+    c_api_telemetry_runtime_t *object_runtime;
+} c_api_telemetry_handle_t;
+
 #endif

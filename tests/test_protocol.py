@@ -23,11 +23,14 @@ TYPE_GET_FB = 0x10
 TYPE_GET_IMU = 0x11
 TYPE_CAM_INIT = 0x12
 TYPE_PUT_PROC = 0x13
+TYPE_GET_TELEMETRY = 0x14
 TYPE_FB = 0x81
 TYPE_IMU = 0x82
+TYPE_TELEMETRY = 0x83
 TYPE_ERROR = 0x8F
 TYPE_CAM_INIT_OK = 0x92
 FB_HEADER = struct.Struct("<IHHBBBBQI")
+TELEMETRY = struct.Struct("<IIQQfffI")
 
 
 def pack(t, p=b""):
@@ -210,6 +213,16 @@ def test_api_roundtrip_and_protocol_errors(manager, gateway):
     assert t == TYPE_IMU and len(p) == 32
     assert struct.unpack("<ffffffQ", p) == pytest.approx(
         (1, 2, 3, 4, 5, 6, 987654321))
+    raw_meta = FrameMeta(epoch=0, seq=17, capture_ns=222333, width=128,
+                         height=72, format=0, valid=1,
+                         pose_x=1.25, pose_y=2.5, pose_yaw=0.75)
+    ext.raw.write(raw_meta, bytes(128 * 72 * 4))
+    ext.set_sim_counters(12, 34560000)
+    s.sendall(pack(TYPE_GET_TELEMETRY))
+    t, p = read_frame(s)
+    assert t == TYPE_TELEMETRY and len(p) == 40
+    assert TELEMETRY.unpack(p) == pytest.approx(
+        (17, 12, 34560000, 222333, 1.25, 2.5, 0.75, 0))
     inp = ext.read_input()
     assert (inp.servo_deg, inp.left_mps, inp.right_mps) == pytest.approx(
         (1.5, 0.25, -0.5))
@@ -235,6 +248,7 @@ def test_api_roundtrip_and_protocol_errors(manager, gateway):
     for payload in (
         struct.pack("<BBBBI", TYPE_GET_FB, 0, 0, 0, 4 * 1024 * 1024 + 1),
         pack(TYPE_FB),
+        pack(TYPE_TELEMETRY),
         pack(TYPE_CAM_INIT_OK),
     ):
         s = hello(manager, "bbbb0002")
@@ -242,6 +256,11 @@ def test_api_roundtrip_and_protocol_errors(manager, gateway):
         expect_error(s, "BAD_LEN" if payload[:1] == b"\x10" else "BAD_STATE")
         expect_closed(s)
         s.close()
+    s = hello(manager, "bbbb0002")
+    s.sendall(pack(TYPE_GET_TELEMETRY, b"x"))
+    expect_error(s, "BAD_LEN")
+    expect_closed(s)
+    s.close()
     ext.close()
     buf.close()
 

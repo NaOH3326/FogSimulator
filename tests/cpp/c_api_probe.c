@@ -31,6 +31,10 @@ int main(int argc, char **argv) {
     c_api_processed_param_t proc_p = {&cfg};
     c_api_processed_runtime_t proc_r;
     c_api_processed_handle_t proc_h;
+    c_api_telemetry_param_t tele_p = {&cfg};
+    c_api_telemetry_runtime_t tele_r;
+    memset(&tele_r, 0, sizeof(tele_r));
+    c_api_telemetry_handle_t tele_h;
 
     uint8_t *jpeg = (uint8_t *)malloc(2u * 1024u * 1024u);
     if (!jpeg) return 1;
@@ -42,6 +46,7 @@ int main(int argc, char **argv) {
     if (rc == ERR_OK) rc = c_api_imu_init(&imu_p, &imu_r, &imu_h);
     if (rc == ERR_OK) rc = c_api_fb_init(&fb_p, &fb_r, &fb_h);
     if (rc == ERR_OK) rc = c_api_processed_init(&proc_p, &proc_r, &proc_h);
+    if (rc == ERR_OK) rc = c_api_telemetry_init(&tele_p, &tele_r, &tele_h);
     if (rc != ERR_OK) {
         fprintf(stderr, "init rc=%d\n", rc);
         free(jpeg);
@@ -51,6 +56,12 @@ int main(int argc, char **argv) {
     printf("imu ts=%llu seq=%u\n", (unsigned long long)imu_r.ts_ns, imu_r.seq);
     if (c_api_get_fb(&fb_h) != ERR_OK) return 1;
     printf("fb seq=%u %ux%u bytes=%u\n", fb_r.seq, fb_r.width, fb_r.height, fb_r.bytes);
+    if (c_api_get_telemetry(&tele_h) != ERR_OK) return 1;
+    printf("telemetry seq=%u step=%u sim_ns=%llu cap_ns=%llu pose=%.3f,%.3f,%.3f\n",
+           tele_r.seq, tele_r.step_ctr,
+           (unsigned long long)tele_r.sim_time_ns,
+           (unsigned long long)tele_r.capture_ns,
+           tele_r.pose_x, tele_r.pose_y, tele_r.pose_yaw);
 
     fb_p.width = 64;
     fb_p.height = 36;

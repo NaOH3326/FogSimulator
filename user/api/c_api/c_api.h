@@ -103,6 +103,17 @@ err_code_t c_api_processed_init(c_api_processed_param_t *param,
                                 c_api_processed_handle_t *handle);
 
 /**
+ * @brief 初始化遥测句柄
+ * @param param   只读参数
+ * @param runtime 运行时对象
+ * @param handle  句柄对象
+ * @return ERR_OK 成功；其他值为错误码
+ */
+err_code_t c_api_telemetry_init(c_api_telemetry_param_t *param,
+                                c_api_telemetry_runtime_t *runtime,
+                                c_api_telemetry_handle_t *handle);
+
+/**
  * @brief 下发左右电机速度目标
  * @param handle 电机句柄，输入字段位于 runtime
  * @return ERR_OK 成功；其他值为错误码
@@ -129,6 +140,13 @@ err_code_t c_api_get_imu(c_api_imu_handle_t *handle);
  * @return ERR_OK 成功；其他值为错误码
  */
 err_code_t c_api_get_fb(c_api_fb_handle_t *handle);
+
+/**
+ * @brief 读取当前仿真遥测（真值位姿、仿真时间和帧序号）
+ * @param handle 遥测句柄，结果写入 runtime
+ * @return ERR_OK 成功；其他值为错误码
+ */
+err_code_t c_api_get_telemetry(c_api_telemetry_handle_t *handle);
 
 /**
  * @brief 发送处理后的图像用于回显

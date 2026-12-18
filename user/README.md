@@ -5,7 +5,7 @@
 ```text
 user/
 ├─ api/
-│  ├─ c_api/               # 用户接口：5 init + 5 操作 API，后端句柄按 sim/car 分开
+│  ├─ c_api/               # 用户接口：6 init + 6 操作 API，后端句柄按 sim/car 分开
 │  │  ├─ c_api.h
 │  │  ├─ sim/              # 模拟器句柄定义与实现
 │  │  └─ car/              # 实车句柄类型占位与空实现
@@ -27,13 +27,14 @@ user/
 
 ## 标准接口 c_api 与 Python py_api
 
-用户程序优先使用 `user/api/c_api/c_api.h` 暴露的 5 组接口，每组包含 init 和操作函数：
+用户程序优先使用 `user/api/c_api/c_api.h` 暴露的 6 组接口，每组包含 init 和操作函数：
 
 - `c_api_motor_init` / `c_api_set_motorspeed`
 - `c_api_servo_init` / `c_api_set_servo`
 - `c_api_imu_init` / `c_api_get_imu`
 - `c_api_fb_init` / `c_api_get_fb`
 - `c_api_processed_init` / `c_api_send_processed`
+- `c_api_telemetry_init` / `c_api_get_telemetry`
 
 所有函数返回 `err_code_t`（0 为成功）。各 API 的 `param`、`runtime`、`handle` 类型在 `c_api/sim/c_api_handles.h` 或 `c_api/car/c_api_handles.h` 中定义；通过 `-DC_API_BACKEND_SIM` 或 `-DC_API_BACKEND_CAR` 选择后端。
 
@@ -83,11 +84,13 @@ from user.api import py_api
 | `0x02` | C→S | `SET_MOTORSPEED` | `f32 left_mps, f32 right_mps` |
 | `0x10` | C→S | `GET_FB` | 空，返回 `0x81` |
 | `0x11` | C→S | `GET_IMU` | 空，返回 `0x82` |
+| `0x14` | C→S | `GET_TELEMETRY` | 空，返回 `0x83` |
 | `0x12` | C→S | `CAM_INIT` | `u16 w, u16 h, u8 gray, u8 quality, u16 rsv` |
 | `0x92` | S→C | `CAM_INIT_OK` | 实际生效的 8 字节配置 |
 | `0x13` | C→S | `PUT_PROC` | 24 字节头 + JPEG，无 ACK |
 | `0x81` | S→C | `FB` | 24 字节头 + JPEG |
 | `0x82` | S→C | `IMU` | `f32 ax,ay,az,gx,gy,gz; u64 ts_ns` |
+| `0x83` | S→C | `TELEMETRY` | 40 字节遥测数据 |
 | `0x8F` | S→C | `ERROR` | ASCII 错误文本 |
 
 错误文本包括 `BAD_SESSION`、`BAD_VERSION`、`NOT_READY`、`BUSY`、`NO_FRAME`、`BAD_LEN`、`BAD_STATE`、`UNKNOWN_TYPE`、`BAD_CONFIG` 和 `BAD_IMAGE`。`session_marker` 可以为空；非空时必须和当前 socket 所属的 `sid` 一致。
@@ -106,6 +109,23 @@ u64 capture_ns   // 捕获时刻的仿真时间，单位 ns
 u32 bytes        // 后面的 JPEG 字节数
 JPEG bytes[bytes]
 ```
+
+### TELEMETRY（40 字节）
+
+用于视觉算法调参和 headless 数据采集的仿真真值遥测，不包含在相机画面里。字段小端：
+
+```text
+u32 seq           // 位姿对应的相机帧序号，可和 GET_FB 的 seq 对齐
+u32 step_ctr      // 仿真 basicTimeStep 计数
+u64 sim_time_ns   // 当前仿真时间
+u64 capture_ns    // 位姿帧捕获时刻的仿真时间
+u32 pose_x        // 世界坐标 x，单位 m（按 IEEE754 float 存储）
+u32 pose_y        // 世界坐标 y，单位 m
+u32 pose_yaw      // 航向角，单位 rad，正值为左转
+u32 reserved      // 预留
+```
+
+`c_api` / `py_api` 提供 `c_api_telemetry_init` / `c_api_get_telemetry`，对应 runtime 中包含 `seq`、`step_ctr`、`sim_time_ns`、`capture_ns`、`pose_x`、`pose_y`、`pose_yaw`。`GET_FB` 返回 JPEG 和 `seq`/`capture_ns`，需要同步图像与真值时可按 `seq` 或 `capture_ns` 配对。
 
 ### CAM_INIT
 
@@ -165,6 +185,19 @@ int main(void) {
 
 每个 API 的 `param`、`runtime`、`handle` 定义在 `c_api/sim/c_api_handles.h` 中；实车替换 `c_api/car/` 下的类型和实现即可。
 
+遥测读取示例：
+
+```c
+c_api_telemetry_param_t tele_p = {&cfg};
+c_api_telemetry_runtime_t tele_r;
+c_api_telemetry_handle_t tele_h;
+memset(&tele_r, 0, sizeof(tele_r));
+if (c_api_telemetry_init(&tele_p, &tele_r, &tele_h) == ERR_OK &&
+    c_api_get_telemetry(&tele_h) == ERR_OK) {
+  /* tele_r.pose_x / pose_y / pose_yaw, tele_r.sim_time_ns, tele_r.seq */
+}
+```
+
 ## Python 使用示例
 
 ```python
@@ -188,7 +221,20 @@ py_api.c_api_set_motorspeed(motor_h)
 rc = py_api.c_api_get_fb(fb_h)
 if rc == py_api.ERR_OK:
     jpeg = bytes(fb_r.buf[:fb_r.bytes])
+
+tele_p = py_api.CApiTelemetryParam(config=cfg)
+tele_r = py_api.CApiTelemetryRuntime()
+tele_h = py_api.CApiTelemetryHandle()
+assert py_api.c_api_telemetry_init(tele_p, tele_r, tele_h) == py_api.ERR_OK
+if py_api.c_api_get_telemetry(tele_h) == py_api.ERR_OK:
+    print(tele_r.seq, tele_r.sim_time_ns, tele_r.pose_x, tele_r.pose_y, tele_r.pose_yaw)
 ```
+
+### 遥测与 headless 参数迭代
+
+- 用户程序可以通过 `GET_TELEMETRY` / `c_api_get_telemetry` 获取真值位姿、仿真时间、帧序号，不需要访问 `state.bin`；
+- 配合 `GET_FB` 的 `seq` / `capture_ns` 可以同步相机帧与真值，用于视觉算法参数迭代和数据集采集；
+- 仿真器本身始终以 Webots `--batch` + Xvfb 方式无界面运行，`WEBOTS_MODE=fast` 仍可用于本地/测试快速迭代；浏览器不是运行仿真的必要条件。
 
 ## 示例程序
 

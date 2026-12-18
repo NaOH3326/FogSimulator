@@ -455,6 +455,22 @@ class _FrameSlot:
         b._w_u8(off + E_MODE, m.mode)
         b._w_u8(off + E_QUALITY, m.quality)
 
+    def read_meta(self, max_retries: int = 200) -> FrameMeta:
+        """Read only the frame metadata using the slot seqlock (no pixel copy)."""
+        b = self.buf
+        for _ in range(max_retries):
+            v1 = b._u64(self.ctrl_off + S_VERSION)
+            if v1 & 1:
+                time.sleep(0)
+                continue
+            idx = b._u32(self.ctrl_off + S_ACTIVE) & 1
+            meta = self._read_meta(self.meta_off[idx])
+            v2 = b._u64(self.ctrl_off + S_VERSION)
+            if v1 == v2 and not (v2 & 1):
+                return meta
+            time.sleep(0)
+        raise StateBufferBusy("frame metadata kept changing while reading")
+
     def read(self, max_retries: int = 200) -> Frame:
         b = self.buf
         for _ in range(max_retries):

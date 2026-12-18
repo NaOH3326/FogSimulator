@@ -38,6 +38,17 @@ typedef struct {
     uint8_t quality;
 } sim_api_cam_config_t;
 
+typedef struct {
+    uint32_t seq;          /* camera frame sequence associated with pose */
+    uint32_t step_ctr;     /* simulation basic step counter */
+    uint64_t sim_time_ns;  /* current simulation time */
+    uint64_t capture_ns;   /* capture time of the pose frame */
+    float pose_x;          /* ground-truth/contract world pose, meters */
+    float pose_y;
+    float pose_yaw;        /* radians, positive left */
+    uint32_t reserved;
+} sim_api_telemetry_t;
+
 enum {
     SIM_API_OK = 0,
     SIM_API_ERR_BAD_TOKEN = -1001,
@@ -76,6 +87,7 @@ int32_t sim_api_get_fb(sim_api_ctx_t* ctx, int32_t use_cam_cfg,
                        uint8_t* buf, uint32_t cap,
                        sim_api_fb_meta_t* meta, uint32_t* out_len);
 int32_t sim_api_get_imu(sim_api_ctx_t* ctx, sim_api_imu_t* imu);
+int32_t sim_api_get_telemetry(sim_api_ctx_t* ctx, sim_api_telemetry_t* telemetry);
 int32_t sim_api_send_processed(sim_api_ctx_t* ctx,
                                const uint8_t* jpeg, uint32_t len,
                                uint16_t width, uint16_t height,

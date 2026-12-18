@@ -108,3 +108,26 @@ class CApiProcessedRuntime:
 class CApiProcessedHandle:
     object_param: Optional[CApiProcessedParam] = None
     object_runtime: Optional[CApiProcessedRuntime] = None
+
+
+@dataclass
+class CApiTelemetryParam:
+    pass
+
+
+@dataclass
+class CApiTelemetryRuntime:
+    seq: int = 0
+    step_ctr: int = 0
+    sim_time_ns: int = 0
+    capture_ns: int = 0
+    pose_x: float = 0.0
+    pose_y: float = 0.0
+    pose_yaw: float = 0.0
+    reserved: int = 0
+
+
+@dataclass
+class CApiTelemetryHandle:
+    object_param: Optional[CApiTelemetryParam] = None
+    object_runtime: Optional[CApiTelemetryRuntime] = None

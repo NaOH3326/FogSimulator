@@ -50,7 +50,8 @@ FogSim 是一个基于 Webots 的智能车仿真平台。下一阶段把使用�
 | 录像 | FFmpeg 服务端录制，退出会话时清除 |
 | 工具链 | GCC/G++ 13、Make、CMake、Ninja、Python 3.12 |
 | 硬件 | 22GB DDR5 + AMD AI 7 H350，优先硬件渲染，初始 `MAX_SESSIONS=2` |
-| 仿真模式 | `WEBOTS_MODE=realtime` |
+| 仿真模式 | 默认 `WEBOTS_MODE=realtime`；headless/参数迭代可用 `WEBOTS_MODE=fast` |
+| 遥测通道 | 新增 `GET_TELEMETRY` 及 `c_api_get_telemetry` / `py_api.c_api_get_telemetry`，提供真值位姿、仿真时间、帧序号；不向沙箱暴露 `state.bin` |
 | 外部连接 | 不保留 |
 
 ## 3. 总体架构
@@ -355,6 +356,15 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 - [x] 固化目标、已定决策、运行策略、组件选型；
 - [x] 在 README 中增加规划文档入口。
+
+### 阶段 1.5：遥测与 headless 数据通道
+
+- [x] `state.bin` 增加只读元数据读取接口，不复制整帧像素；
+- [x] Gateway 增加 `GET_TELEMETRY` / `TELEMETRY`，返回 `seq`、`step_ctr`、`sim_time_ns`、`capture_ns`、真值 `pose_x/y/yaw`；
+- [x] `c_api` / `py_api` 增加 `c_api_telemetry_init` / `c_api_get_telemetry`；
+- [x] 用户程序不需要挂载 `state.bin` 即可获取真值遥测；
+- [x] 保留 Webots `--batch` + Xvfb 的 headless 运行能力，`WEBOTS_MODE=fast` 可用于本地/测试快速迭代；
+- [ ] 如需离线批量数据集/回放，再增加 `telemetry.jsonl` 导出或采集脚本。
 
 ### 阶段 1：会话标识与内部连接
 
