@@ -427,6 +427,11 @@ class SessionManager:
 
     def _execute_program(self, sid: str, state: _ProgramState) -> Dict[str, Any]:
         started_at = utc_now()
+        try:
+            (self.session_dir(sid) / "controller.log").write_text(
+                "", encoding="utf-8")
+        except OSError:
+            pass
         self._write_run_json(sid, {
             "sid": sid, "status": "waiting", "run_command": state.run_command,
             "started_at": started_at,
@@ -512,19 +517,12 @@ class SessionManager:
         return payload
 
     def _program_thread_main(self, sid: str, state: _ProgramState) -> None:
-        result: Optional[Dict[str, Any]] = None
         try:
-            result = self._execute_program(sid, state)
+            self._execute_program(sid, state)
         finally:
             with self._program_mu:
                 if self._programs.get(sid) is state:
                     self._programs.pop(sid, None)
-        if result is not None and result.get("status") != "stopped":
-            try:
-                self.halt_simulation(
-                    sid, "idle", f"program {result.get('status')}")
-            except Exception:
-                pass
 
     def halt_simulation(self, sid: str, final_status: str = "idle",
                         message: Optional[str] = None,
@@ -603,8 +601,9 @@ class SessionManager:
             raise InvalidSessionState(f"invalid build metadata: {exc}")
         if not build.get("ok") or not build.get("run_command"):
             raise InvalidSessionState("last compile failed; compile first")
-        if row["status"] in ("preparing", "idle"):
-            self.start_simulation(sid)
+        if row["status"] not in ("starting", "running", "paused"):
+            raise InvalidSessionState(
+                f"simulation is {row['status']}; reset/start simulation first")
         return str(build["run_command"])
 
     def start_program(self, sid: str, timeout_s: Optional[float] = None) -> Dict[str, Any]:
@@ -1037,6 +1036,8 @@ class SessionManager:
 
     def reset_sid(self, sid: str) -> Dict[str, Any]:
         row = self._require_active(sid)
+        if row["status"] in ("idle", "preparing"):
+            return self.start_simulation(sid)
         if row["status"] not in ("running", "paused"):
             raise InvalidSessionState(f"session is {row['status']}")
         buf = self._open_buffer(row["id"])

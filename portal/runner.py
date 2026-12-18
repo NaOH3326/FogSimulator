@@ -24,6 +24,7 @@ from .sandbox import (
 
 DEFAULT_RUN_TIMEOUT = 120.0
 DEFAULT_RUN_LOG_BYTES = 1024 * 1024
+DEFAULT_RUN_MEMORY_MB = 8192
 ANSI_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 
@@ -43,6 +44,15 @@ def run_log_bytes() -> int:
     except Exception:
         return DEFAULT_RUN_LOG_BYTES
     return value if value > 0 else DEFAULT_RUN_LOG_BYTES
+
+
+def run_memory_mb() -> int:
+    try:
+        value = int(os.environ.get("FOGSIM_RUN_MEMORY_MB", "")
+                    or DEFAULT_RUN_MEMORY_MB)
+    except Exception:
+        return DEFAULT_RUN_MEMORY_MB
+    return max(256, value)
 
 
 def clean_output(text: str) -> str:
@@ -106,8 +116,8 @@ class ProgramProcess:
     def __init__(self, *, workspace: Path, api_socket_path: Path, session: str,
                  run_command: str, sdk_dir: Optional[Path] = None,
                  timeout_s: Optional[float] = None, backend: Optional[str] = None,
-                 memory_mb: int = 1024, fsize_mb: int = 200,
-                 max_procs: int = 64,
+                 memory_mb: Optional[int] = None, fsize_mb: int = 200,
+                 max_procs: int = 256,
                  max_output_bytes: Optional[int] = None):
         self.workspace = Path(workspace).resolve()
         self.api_socket_path = Path(api_socket_path).resolve()
@@ -117,7 +127,7 @@ class ProgramProcess:
             os.environ.get("FOGSIM_SDK_DIR", "/opt/fogsim"))
         self.timeout_s = float(timeout_s) if timeout_s is not None else run_timeout()
         self.backend_arg = backend
-        self.memory_mb = int(memory_mb)
+        self.memory_mb = int(memory_mb) if memory_mb is not None else run_memory_mb()
         self.fsize_mb = int(fsize_mb)
         self.max_procs = int(max_procs)
         self.max_output_bytes = int(max_output_bytes or run_log_bytes())

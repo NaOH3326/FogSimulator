@@ -19,12 +19,14 @@ services:
       FOGSIM_UID: "${UID:-1000}"           # keep ./data writable from the host
       FOGSIM_GID: "${GID:-1000}"
       FOGSIM_RENDERER: "${FOGSIM_RENDERER:-auto}"   # auto | hardware | software
+      FOGSIM_HARDWARE_START_TIMEOUT: "${FOGSIM_HARDWARE_START_TIMEOUT:-5}"  # fallback to software if no frames
       FOGSIM_MJPEG_QUALITY: "${FOGSIM_MJPEG_QUALITY:-88}"
       FOGSIM_ALGO_TIMEOUT_MS: "${FOGSIM_ALGO_TIMEOUT_MS:-1000}"
       FOGSIM_SDK_DIR: "/opt/fogsim"
       FOGSIM_SANDBOX: "${FOGSIM_SANDBOX:-auto}"   # auto | nsjail | bwrap | local(dev only)
       FOGSIM_COMPILE_TIMEOUT: "${FOGSIM_COMPILE_TIMEOUT:-30}"
       FOGSIM_RUN_TIMEOUT: "${FOGSIM_RUN_TIMEOUT:-120}"
+      FOGSIM_RUN_MEMORY_MB: "${FOGSIM_RUN_MEMORY_MB:-8192}"
       FOGSIM_API_KEY: "${FOGSIM_API_KEY:-}"       # Bearer key for /api/v1/headless and /shell
       FOGSIM_MAX_HEADLESS_JOBS: "${FOGSIM_MAX_HEADLESS_JOBS:-2}"
       FOGSIM_JOB_TTL: "${FOGSIM_JOB_TTL:-3600}"

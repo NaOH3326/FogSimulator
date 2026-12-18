@@ -50,6 +50,14 @@ COPY docker/webots-assets/ /home/fogsim/.cache/Cyberbotics/Webots/assets/
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip3 install --break-system-packages -r /app/requirements.txt
+# FFmpeg is used by the portal's server-side recorder (three views).
+# Keep it before COPY . /app so code-only rebuilds reuse this layer.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+# Pre-populated Webots asset cache (hashed filenames) so scenes load offline
+# without trying to download textures/sounds from GitHub at session startup.
+COPY docker/webots-assets/ /home/fogsim/.cache/Cyberbotics/Webots/assets/
 
 COPY . /app
 ENV FOGSIM_SDK_DIR=/opt/fogsim
@@ -58,10 +66,6 @@ RUN bash /app/docker/build_sdk.sh /opt/fogsim \
     && bash /app/docker/build_controllers.sh \
     && cp /app/docker/entrypoint.sh /usr/local/bin/fogsim-entrypoint.sh \
     && chmod +x /usr/local/bin/fogsim-entrypoint.sh
-# FFmpeg is used by the portal's server-side Camera View recorder.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
 
 ENTRYPOINT ["/usr/local/bin/fogsim-entrypoint.sh"]
 CMD ["uvicorn", "portal.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

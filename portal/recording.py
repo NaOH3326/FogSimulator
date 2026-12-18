@@ -1,4 +1,8 @@
-"""Server-side FFmpeg recording from the processed Camera View slot."""
+"""Server-side FFmpeg recording of Free View, Camera View and Algo View.
+
+One "Start Recording" creates three synchronized per-view mp4 files in the
+same recording group; users choose which view file to download.
+"""
 
 from __future__ import annotations
 
@@ -11,11 +15,23 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from worker.state import FMT_JPEG
 
 
 class RecordingError(RuntimeError):
     pass
+
+
+VIEWS = (
+    ("free", "Free View"),
+    ("cam", "Camera View"),
+    ("algo", "下位机回传"),
+)
 
 
 def recording_fps() -> float:
@@ -43,22 +59,86 @@ def recording_max_bytes() -> int:
     return max(1024 * 1024, value)
 
 
+class RgbSlotSource:
+    kind = "rgb"
+
+    def __init__(self, slot, label: str, view: str):
+        self.slot = slot
+        self.label = label
+        self.view = view
+        self.width = int(slot.width)
+        self.height = int(slot.height)
+
+    def read(self) -> Optional[Tuple[Tuple[int, int], int, int, bytes]]:
+        try:
+            fr = self.slot.read()
+        except Exception:
+            return None
+        m = fr.meta
+        w, h = int(m.width), int(m.height)
+        if not m.valid or w != self.width or h != self.height:
+            return None
+        if len(fr.pixels) != w * h * 3:
+            return None
+        return (int(m.epoch), int(m.seq)), w, h, bytes(fr.pixels)
+
+
+class JpegSlotSource:
+    kind = "jpeg"
+
+    def __init__(self, slot, label: str, view: str):
+        self.slot = slot
+        self.label = label
+        self.view = view
+        self.width = 0
+        self.height = 0
+
+    def read(self) -> Optional[Tuple[Tuple[int, int], int, int, bytes]]:
+        try:
+            fr = self.slot.read()
+        except Exception:
+            return None
+        m = fr.meta
+        if (not m.valid or int(m.format) != FMT_JPEG or not fr.pixels
+                or len(fr.pixels) != int(m.bytes)):
+            return None
+        try:
+            img = cv2.imdecode(
+                np.frombuffer(fr.pixels, dtype=np.uint8), cv2.IMREAD_COLOR)
+        except Exception:
+            return None
+        if img is None:
+            return None
+        h, w = int(img.shape[0]), int(img.shape[1])
+        if w <= 0 or h <= 0:
+            return None
+        if self.width == 0:
+            self.width, self.height = w, h
+        elif w != self.width or h != self.height:
+            img = cv2.resize(img, (self.width, self.height),
+                             interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        return ((int(m.epoch), int(m.seq)), self.width, self.height, rgb.tobytes())
+
+
 class Recording:
-    def __init__(self, manager, sid: str, buf, *, fps: float,
-                 max_duration: float, max_bytes: int,
+    def __init__(self, manager, sid: str, source, *, group: str,
+                 fps: float, max_duration: float, max_bytes: int,
                  ffmpeg_bin: Optional[str] = None):
         self.manager = manager
         self.sid = sid
-        self.buf = buf
-        self.width = int(buf.layout.proc_w)
-        self.height = int(buf.layout.proc_h)
+        self.source = source
+        self.label = source.label
+        self.view = source.view
+        self.kind = source.kind
+        self.group = group
         self.fps = float(fps)
         self.max_duration = float(max_duration)
         self.max_bytes = int(max_bytes)
         self.ffmpeg_bin = ffmpeg_bin or os.environ.get("FOGSIM_FFMPEG") or shutil.which("ffmpeg")
         self.sdir = manager.session_dir(sid)
         self.rdir = self.sdir / "recordings"
-        self.name = ""
+        self.name = f"{group}_{self.label}.mp4"
         self.path: Optional[Path] = None
         self.meta_path: Optional[Path] = None
         self.log_path: Optional[Path] = None
@@ -66,11 +146,15 @@ class Recording:
         self._log_fh = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self.width = int(getattr(source, "width", 0) or 0)
+        self.height = int(getattr(source, "height", 0) or 0)
+        self._ffmpeg_started = False
         self._started_wall = 0.0
         self._started_mono = 0.0
         self._finished_wall: Optional[float] = None
         self.frames = 0
         self.error: Optional[str] = None
+        self.limit_reason: Optional[str] = None
         self.ffmpeg_rc: Optional[int] = None
         self._finalized = False
 
@@ -79,18 +163,25 @@ class Recording:
         return self._thread is not None and self._thread.is_alive() and not self._finalized
 
     def start(self) -> Dict[str, Any]:
-        if self.width <= 0 or self.height <= 0:
-            raise RecordingError("camera frame is not ready")
         if not self.ffmpeg_bin or not Path(self.ffmpeg_bin).exists():
             raise RecordingError("ffmpeg is not installed")
         self.rdir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        self.name = f"rec_{stamp}_{secrets.token_hex(3)}.mp4"
         self.path = self.rdir / self.name
         self.meta_path = self.rdir / (self.name + ".json")
         self.log_path = self.rdir / (self.name + ".log")
         self._started_wall = time.time()
         self._started_mono = time.monotonic()
+        if self.kind == "rgb" and self.width > 0 and self.height > 0:
+            self._start_ffmpeg(self.width, self.height)
+        self._thread = threading.Thread(
+            target=self._loop, daemon=True,
+            name=f"fogsim-record-{self.sid}-{self.label}")
+        self._thread.start()
+        self._write_meta("active")
+        return self.info()
+
+    def _start_ffmpeg(self, width: int, height: int) -> None:
+        self.width, self.height = int(width), int(height)
         self._log_fh = open(self.log_path, "wb", buffering=0)
         cmd = [
             str(self.ffmpeg_bin), "-hide_banner", "-loglevel", "error", "-y",
@@ -103,14 +194,10 @@ class Recording:
             self.proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=self._log_fh, start_new_session=True, close_fds=True)
+            self._ffmpeg_started = True
         except OSError as exc:
             self._close_log()
             raise RecordingError(f"failed to start ffmpeg: {exc}")
-        self._thread = threading.Thread(
-            target=self._loop, daemon=True, name=f"fogsim-record-{self.sid}")
-        self._thread.start()
-        self._write_meta("active")
-        return self.info()
 
     def _close_log(self) -> None:
         if self._log_fh is not None:
@@ -123,7 +210,6 @@ class Recording:
     def _loop(self) -> None:
         last_pixels: Optional[bytes] = None
         last_key = None
-        expected = self.width * self.height * 3
         interval = 1.0 / self.fps
         next_t = time.monotonic()
         last_size_check = next_t
@@ -131,21 +217,22 @@ class Recording:
             while not self._stop.is_set():
                 now = time.monotonic()
                 if now - self._started_mono >= self.max_duration:
-                    self.error = "max duration reached"
+                    self.limit_reason = "max duration reached"
                     break
                 try:
-                    frame = self.buf.processed.read()
-                    m = frame.meta
-                    if (m.valid and len(frame.pixels) == expected
-                            and int(m.width) == self.width
-                            and int(m.height) == self.height):
-                        key = (int(m.epoch), int(m.seq))
-                        if key != last_key:
-                            last_pixels = bytes(frame.pixels)
-                            last_key = key
+                    frame = self.source.read()
                 except Exception:
-                    pass
-                if last_pixels is None:
+                    frame = None
+                if frame is not None:
+                    key, w, h, pixels = frame
+                    if key != last_key:
+                        if not self._ffmpeg_started:
+                            self._start_ffmpeg(w, h)
+                            self._write_meta("active")
+                        if w == self.width and h == self.height:
+                            last_pixels = pixels
+                            last_key = key
+                if last_pixels is None or not self._ffmpeg_started:
                     if self._stop.wait(0.02):
                         break
                     next_t = max(next_t, time.monotonic())
@@ -171,10 +258,12 @@ class Recording:
                     try:
                         if self.path and self.path.exists() and \
                                 self.path.stat().st_size > self.max_bytes:
-                            self.error = "max recording size reached"
+                            self.limit_reason = "max recording size reached"
                             break
                     except OSError:
                         pass
+        except Exception as exc:
+            self.error = f"recorder failed: {exc}"
         finally:
             self._finish()
 
@@ -205,11 +294,13 @@ class Recording:
             except Exception:
                 self.ffmpeg_rc = -1
         self._close_log()
-        if self.error is None and self.ffmpeg_rc not in (None, 0):
+        if not self._ffmpeg_started:
+            self.error = "no signal frames received"
+        elif self.error is None and self.ffmpeg_rc not in (None, 0):
             self.error = f"ffmpeg exited with code {self.ffmpeg_rc}"
         if self.error is None and self.frames <= 0:
             self.error = "no camera frames recorded"
-        if self.error is not None and self.frames <= 0:
+        if self.frames <= 0:
             try:
                 if self.path and self.path.exists():
                     self.path.unlink()
@@ -241,10 +332,12 @@ class Recording:
             end = self._finished_wall or time.time()
             duration_ms = int(max(0.0, end - self._started_wall) * 1000)
         return {
-            "name": self.name, "sid": self.sid, "status": status,
+            "name": self.name, "sid": self.sid, "group": self.group,
+            "label": self.label, "view": self.view, "status": status,
             "width": self.width, "height": self.height, "fps": self.fps,
             "frames": self.frames, "bytes": size, "duration_ms": duration_ms,
-            "error": self.error, "ffmpeg_rc": self.ffmpeg_rc,
+            "error": self.error, "limit_reason": self.limit_reason,
+            "ffmpeg_rc": self.ffmpeg_rc,
             "started_at": self._started_wall, "finished_at": self._finished_wall,
         }
 
@@ -264,10 +357,32 @@ class Recording:
         return self._meta("active")
 
 
+class RecordingGroup:
+    def __init__(self, group: str, recordings: List[Recording]):
+        self.group = group
+        self.recordings = recordings
+
+    @property
+    def active(self) -> bool:
+        return any(rec.active for rec in self.recordings)
+
+    def info(self) -> Dict[str, Any]:
+        return {"group": self.group,
+                "recordings": [rec.info() for rec in self.recordings]}
+
+    def stop(self, timeout: float = 6.0) -> Dict[str, Any]:
+        for rec in self.recordings:
+            rec.stop(timeout=timeout)
+        return self.info()
+
+
+VIEW_ORDER = {"free": 0, "cam": 1, "algo": 2}
+
+
 class RecordingManager:
     def __init__(self, sessions):
         self.sessions = sessions
-        self._active: Dict[str, Recording] = {}
+        self._active: Dict[str, RecordingGroup] = {}
         self._mu = threading.Lock()
 
     def _require_active_session(self, sid: str):
@@ -287,35 +402,57 @@ class RecordingManager:
         buf = self.sessions._open_buffer(sid)
         if buf is None:
             raise RecordingError("state buffer not ready")
-        rec = Recording(
-            self.sessions, sid, buf,
-            fps=float(fps) if fps is not None else recording_fps(),
-            max_duration=(float(max_duration) if max_duration is not None
-                          else recording_max_duration()),
-            max_bytes=int(max_bytes) if max_bytes is not None else recording_max_bytes())
-        info = rec.start()
+        group = time.strftime("rec_%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
+        sources = [
+            RgbSlotSource(buf.free, "free", "Free View"),
+            RgbSlotSource(buf.processed, "cam", "Camera View"),
+            JpegSlotSource(buf.user, "algo", "下位机回传"),
+        ]
+        recs = [
+            Recording(
+                self.sessions, sid, src, group=group,
+                fps=float(fps) if fps is not None else recording_fps(),
+                max_duration=(float(max_duration) if max_duration is not None
+                              else recording_max_duration()),
+                max_bytes=(int(max_bytes) if max_bytes is not None
+                           else recording_max_bytes()))
+            for src in sources
+        ]
+        started: List[Recording] = []
+        try:
+            for rec in recs:
+                rec.start()
+                started.append(rec)
+        except Exception:
+            for rec in started:
+                try:
+                    rec.stop(timeout=2.0)
+                except Exception:
+                    pass
+            raise
+        rg = RecordingGroup(group, recs)
         with self._mu:
-            self._active[sid] = rec
-        return info
+            self._active[sid] = rg
+        return rg.info()
 
     def stop(self, sid: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
         with self._mu:
-            rec = self._active.pop(sid, None)
-        if rec is None:
+            rg = self._active.pop(sid, None)
+        if rg is None:
             return None
-        rec.stop(timeout=timeout)
-        return rec.info()
+        return rg.stop(timeout=timeout)
 
     def active(self, sid: str) -> Optional[Dict[str, Any]]:
         with self._mu:
-            rec = self._active.get(sid)
-            if rec is not None and rec.active:
-                return rec.info()
+            rg = self._active.get(sid)
+            if rg is not None and rg.active:
+                return rg.info()
         return None
 
     def list(self, sid: str) -> List[Dict[str, Any]]:
         rdir = self.sessions.session_dir(sid) / "recordings"
         items: List[Dict[str, Any]] = []
+        seen = set()
         if rdir.is_dir():
             for path in sorted(rdir.glob("*.mp4.json")):
                 try:
@@ -327,21 +464,36 @@ class RecordingManager:
                     continue
                 meta["url"] = f"/s/{sid}/recordings/{name}"
                 items.append(meta)
+                seen.add(name)
         active = self.active(sid)
-        if active is not None and not any(
-                i.get("name") == active.get("name") for i in items):
-            active["url"] = f"/s/{sid}/recordings/{active['name']}"
-            items.insert(0, active)
-        items.sort(key=lambda i: i.get("started_at") or 0, reverse=True)
+        if active is not None:
+            for meta in active.get("recordings", []):
+                name = meta.get("name")
+                if not name or name in seen:
+                    continue
+                path = rdir / str(name)
+                if not path.is_file():
+                    continue
+                rec = dict(meta)
+                rec["url"] = f"/s/{sid}/recordings/{name}"
+                items.append(rec)
+                seen.add(name)
+        items.sort(
+            key=lambda i: (
+                -(i.get("started_at") or 0),
+                VIEW_ORDER.get(str(i.get("label") or ""), 9)))
         return items
 
     def stop_all(self) -> None:
         with self._mu:
-            items = list(self._active.items())
+            groups = list(self._active.items())
             self._active.clear()
-        for _, rec in items:
+        for _, rg in groups:
             try:
-                rec.stop()
+                rg.stop()
             except Exception:
                 pass
+
+
+
 

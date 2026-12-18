@@ -165,8 +165,9 @@ def test_manager_auto_run_program_and_shell(manager, gateway, monkeypatch, sdk_d
     assert "=== compile (ok) ===" in shell
     assert "program-started" in shell and "program-done" in shell
     assert "[run ok]" in shell
-    assert "[simulation] stopped: idle" in shell
-    assert manager.get_by_sid(sid)["status"] == "idle"
+    # Running/compiling code is independent of the simulator lifecycle.
+    assert "[simulation] stopped" not in shell
+    assert manager.get_by_sid(sid)["status"] == "running"
     assert manager.stop_program(sid) is False
 
     manager.upload_workspace(sid, b"int main(void) { bad syntax }\n", "bad.c")
@@ -180,7 +181,7 @@ def test_manager_auto_run_program_and_shell(manager, gateway, monkeypatch, sdk_d
     buf.close()
 
 
-def test_session_upload_auto_compiles_runs_and_exposes_shell(
+def test_session_upload_compiles_then_manual_run_and_shell(
         data_dir, shm_root, monkeypatch, sdk_dir):
     monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
     monkeypatch.setenv("FOGSIM_API_KEY", "secret-key")
@@ -199,30 +200,41 @@ def test_session_upload_auto_compiles_runs_and_exposes_shell(
         mgr._update_status(sid, "running", ("starting",))
         r = client.post(
             f"/s/{sid}/upload",
-            files={"file": ("app.py", b"print('auto-run-ok', flush=True)\n",
+            files={"file": ("app.py", b"print('manual-run-ok', flush=True)\n",
                             "text/plain")},
         )
+        assert r.status_code == 303
+        # Upload only auto-compiles; the program must not start by itself.
+        assert mgr.program_info(sid) is None
+        shell = client.get(f"/s/{sid}/shell")
+        assert shell.status_code == 200
+        assert "=== compile (ok) ===" in shell.text
+        assert "manual-run-ok" not in shell.text
+        assert mgr.get_by_sid(sid)["status"] == "running"
+        # Manual Run executes the compiled program without touching simulator state.
+        r = client.post(f"/s/{sid}/run")
         assert r.status_code == 303
         assert wait_for(
             lambda: (mgr.program_info(sid) or {}).get("status") == "ok", 8.0)
         info = mgr.program_info(sid)
         assert info["run_command"] == "python3 -u app.py"
+        assert mgr.get_by_sid(sid)["status"] == "running"
         ctrl = client.get(f"/s/{sid}/logs/controller.log")
-        assert ctrl.status_code == 200 and "auto-run-ok" in ctrl.text
+        assert ctrl.status_code == 200 and "manual-run-ok" in ctrl.text
         shell = client.get(f"/s/{sid}/shell")
-        assert shell.status_code == 200 and "auto-run-ok" in shell.text
+        assert shell.status_code == 200 and "manual-run-ok" in shell.text
         shell_key = client.get(
             f"/s/{sid}/shell", headers={"Authorization": "Bearer secret-key"})
-        assert shell_key.status_code == 200 and "auto-run-ok" in shell_key.text
-        assert client.get(f"/s/{sid}/shell",
-                          headers={"Authorization": "Bearer wrong"}).status_code in (200, 401)
+        assert shell_key.status_code == 200 and "manual-run-ok" in shell_key.text
 
-        # Re-upload a broken C file: compile fails synchronously, no auto-run.
+        # Re-upload a broken C file: compile fails synchronously, simulation stays up.
         r = client.post(
             f"/s/{sid}/upload",
             files={"file": ("bad.c", b"int main(void) { bad }\n", "text/plain")},
         )
         assert r.status_code == 303
         assert mgr.program_info(sid) is None
+        assert mgr.get_by_sid(sid)["status"] == "running"
         shell2 = client.get(f"/s/{sid}/shell")
         assert "compile_error" in shell2.text and "error:" in shell2.text
+        assert client.post(f"/s/{sid}/run").status_code == 409

@@ -43,6 +43,9 @@ UID=$(id -u) GID=$(id -g) docker compose up -d
 | `FOGSIM_API_HOST_PORT` | 宿主机映射到 31000 的端口 | `31000` |
 | `FOGSIM_API_KEY` | agent headless API / shell 的 Bearer key；空则仅网页登录态可用 | 空 |
 | `FOGSIM_RUN_TIMEOUT` | 用户程序运行超时（秒） | `120` |
+| `FOGSIM_RUN_MEMORY_MB` | 用户程序虚拟内存上限（OpenCV 等库需要较大地址空间） | `8192` |
+| `FOGSIM_HARDWARE_START_TIMEOUT` | 硬件渲染无画面时自动回退软件渲染的等待秒数 | `5` |
+| `FOGSIM_KEEP_NVIDIA_DRI` | 设为 `1` 时保留 NVIDIA DRM 节点（需自备 NVIDIA 用户态驱动） | `0` |
 | `FOGSIM_MAX_HEADLESS_JOBS` | 同时运行的 headless 任务上限 | `2` |
 | `FOGSIM_JOB_TTL` | headless 任务结果保留时间（秒） | `3600` |
 | `FOGSIM_HEADLESS_RATE_LIMIT` | 每身份每分钟提交任务上限 | `60` |
@@ -85,7 +88,9 @@ Docker 默认 seccomp 会阻止 `unshare()`，因此 `compose.yaml` 为服务设
 FOGSIM_WEB_PORT=18000 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 ```
 
-直接使用 NVIDIA 硬解需要 nvidia-container-toolkit 以及宿主机 NVIDIA 用户态驱动库；当前镜像默认走 Intel/AMD Mesa + VirtualGL 路径。
+直接使用 NVIDIA 硬解需要 nvidia-container-toolkit 以及宿主机 NVIDIA 用户态驱动库；当前镜像默认走 Intel/AMD Mesa + VirtualGL 路径，入口脚本会隐藏 NVIDIA DRM 节点（`FOGSIM_KEEP_NVIDIA_DRI=1` 可保留），避免 VirtualGL 误选无驱动节点。若硬件 Webots 在 `FOGSIM_HARDWARE_START_TIMEOUT` 内没有产出视频帧，worker 会自动杀进程组并回退软件渲染。
+
+镜像里已预置 Webots 离线资源缓存（`docker/webots-assets/` → `/home/fogsim/.cache/Cyberbotics/Webots/assets/`），因此断网/未开 VPN 时加载世界也不会尝试下载纹理或电机音效而卡在 `Loading world`。
 
 如果 render node 对容器内用户不可读，可以在 compose 覆盖文件里给容器加上宿主机的 render 或 video 用户组。
 

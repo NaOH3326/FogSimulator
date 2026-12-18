@@ -47,7 +47,7 @@
  *              [--max-servo 45] [--timeout 60] [--local] [--debug]
  *              [--no-proc] [--proc-every N]
  */
-#include "../../api/c_api/c_api.h"
+#include "c_api.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"

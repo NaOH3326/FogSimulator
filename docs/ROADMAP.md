@@ -428,7 +428,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 ### 阶段 3：自动运行与错误处理
 
 - [x] 进入 session 自动启动仿真；
-- [x] 上传成功后自动编译并运行；
+- [x] 上传成功后自动编译，用户手动点击 Run 运行（编译/运行与仿真器独立，不自动 Reset/Stop 仿真）；
 - [x] 运行沙箱只挂载 `api.sock`；
 - [x] 编译错误、程序崩溃、超时后的清理状态机（停止程序/仿真并保留日志与只读 shell，状态回到 idle 可重新上传）；
 - [x] 停止仿真但保留只读终端/日志；
@@ -458,15 +458,15 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 
 - [x] 输出型只读 shell：`shell.log` 记录编译日志、程序 stdout/stderr 和服务端提示；
 - [x] FastAPI `GET /s/<sid>/shell` HTTP 文本接口（登录态或 Bearer API key）；
-- [x] 会话页只读 Shell 面板自动刷新，与 agent 通过 HTTP 读取到同一份内容；
+- [x] 会话页 2×2 等大窗口布局（Free View / Camera View / 只读 Shell / 下位机回传）与只读 Shell 自动刷新；
 - [x] 刷新重连读取最新文本，不做持久化/不接受键盘输入；
 - [ ] ttyd/PTY 接入（当前输出型 shell 已满足只读与 agent 读取需求，列为可选）。
 
 ### 阶段 5：录像
 
 - [x] Dockerfile 增加 FFmpeg；
-- [x] 从共享内存帧录制 Camera View；
-- [x] 录像开始/停止、页面下载、JSON 列表、帧率/时长/大小限制；
+- [x] 一次录制同时捕获三个窗口（Free View / Camera View / 下位机回传），用户选择下载哪个；
+- [x] 录像开始/停止、页面分视图下载、JSON 列表、帧率/时长/大小限制；
 - [x] 停止/失败/退出 session 时结束录像，删除 session 时清理录像。
 
 ### 阶段 6：公网安全、测试与部署
@@ -474,7 +474,7 @@ C/C++ 工程通过 `C_API_BACKEND_SIM` 和 include/lib 路径链接；Python 工
 - [x] 提供 Caddy 反向代理示例（`docker/Caddyfile.example`）与 HTTPS 部署说明；生产域名/证书与防火墙策略由部署者配置；
 - [x] 登录失败限流（`FOGSIM_LOGIN_RATE_LIMIT` / 窗口 300s）与 `SameSite=Lax` / `HttpOnly` / `FOGSIM_COOKIE_SECURE` Cookie 选项；
 - [x] 更新现有测试并增加 UDS/编译/运行/录像/日志/清理/headless 测试；
-- [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前开发机已用 Intel 核显 renderD128 实测 hardware 渲染；H350 目标机待测）；
+- [ ] 在目标机器上验证 H350 硬件渲染和并发会话（当前开发机已用 Intel 核显 renderD128 实测 hardware 渲染和 8.3s 跑圈 demo；H350 目标机待测）；
 - [x] 更新各模块 README 和运行文档。
 
 ## 13. 待确认与风险

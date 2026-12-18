@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -33,7 +34,14 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+try:
+    _repo_root = Path(__file__).resolve().parents[3]
+    if (_repo_root / "user" / "api").is_dir():
+        sys.path.insert(0, str(_repo_root))
+except (IndexError, OSError):
+    # Uploaded as a single file (/workspace/lap_demo.py): py_api comes from
+    # the prebuilt SDK on PYTHONPATH (/opt/fogsim/python).
+    pass
 from user.api import py_api  # noqa: E402
 
 LANE_WIDTH_M = 0.45

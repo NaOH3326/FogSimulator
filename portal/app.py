@@ -555,18 +555,17 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                 manager.upload_workspace, sid, data, upload.filename or "")
             result = await asyncio.to_thread(manager.compile_sid, sid)
             if result.get("ok"):
-                await asyncio.to_thread(manager.start_program, sid)
+                manager._append_shell(
+                    sid, "[upload] compile ok; click Run to start (simulation unchanged)")
             else:
-                manager._append_shell(sid, f"[upload] compile failed: {result.get('status')}")
-                await asyncio.to_thread(
-                    manager.halt_simulation, sid, "idle",
-                    f"compile {result.get('status')}")
+                manager._append_shell(
+                    sid, f"[upload] compile failed: {result.get('status')} (simulation unchanged)")
         except ValidationError as exc:
             return HTMLResponse(f"upload rejected: {html.escape(str(exc))}", status_code=400)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except (InvalidSessionState, SessionError) as exc:
-            manager._append_shell(sid, f"[upload] auto-run error: {exc}")
+            manager._append_shell(sid, f"[upload] compile error: {exc}")
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
     @app.post("/s/{sid}/compile")
@@ -574,13 +573,28 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         if (r := auth.require_login(request)) is not None:
             return r
         try:
+            await asyncio.to_thread(manager.stop_program, sid, True)
             result = await asyncio.to_thread(manager.compile_sid, sid)
             if result.get("ok"):
-                await asyncio.to_thread(manager.start_program, sid)
+                manager._append_shell(
+                    sid, "[compile] ok; click Run to start (simulation unchanged)")
             else:
-                await asyncio.to_thread(
-                    manager.halt_simulation, sid, "idle",
-                    f"compile {result.get('status')}")
+                manager._append_shell(
+                    sid, f"[compile] failed: {result.get('status')} (simulation unchanged)")
+        except SessionNotFound:
+            return HTMLResponse("no active session", status_code=404)
+        except InvalidSessionState as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=409)
+        except SessionError as exc:
+            return HTMLResponse(html.escape(str(exc)), status_code=500)
+        return RedirectResponse(f"/s/{sid}", status_code=303)
+
+    @app.post("/s/{sid}/run")
+    async def session_run(request: Request, sid: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            await asyncio.to_thread(manager.start_program, sid)
         except SessionNotFound:
             return HTMLResponse("no active session", status_code=404)
         except InvalidSessionState as exc:

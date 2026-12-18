@@ -99,6 +99,40 @@ def _start_xvfb(log_file, stop_check) -> tuple[subprocess.Popen, str]:
     return proc, display
 
 
+def _stop_process_group(proc: Optional[subprocess.Popen],
+                        term_wait: float = 2.0,
+                        force_group: bool = False) -> None:
+    if proc is None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=term_wait)
+        except subprocess.TimeoutExpired:
+            pass
+    if force_group or proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def _gpu_render_nodes() -> list[str]:
     dri = Path("/dev/dri")
     if not dri.is_dir():
@@ -193,16 +227,8 @@ class WorkerSession:
     def cleanup_children(self) -> None:
         if self.postproc is not None:
             self.postproc.stop()
-        if self.webots is not None and self.webots.poll() is None:
-            try:
-                self.webots.terminate()
-                self.webots.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                self.webots.kill()
-                try:
-                    self.webots.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    pass
+        if self.webots is not None:
+            _stop_process_group(self.webots, term_wait=3.0, force_group=True)
         if self.xvfb is not None and self.xvfb.poll() is None:
             try:
                 self.xvfb.terminate()
@@ -328,7 +354,8 @@ class WorkerSession:
                     cmd = list(prefix) + cmd
                 proc = subprocess.Popen(
                     cmd, cwd=str(self.sid_dir), env=env,
-                    stdout=self.webots_log, stderr=subprocess.STDOUT)
+                    stdout=self.webots_log, stderr=subprocess.STDOUT,
+                    start_new_session=True)
                 log(f"webots started pid={proc.pid} mode={self.mode} "
                     f"renderer={renderer} cmd={' '.join(cmd[:3])}")
                 return proc
@@ -346,6 +373,13 @@ class WorkerSession:
         log("running")
         exit_code = 0
         last_heartbeat = 0.0
+        try:
+            hardware_start_timeout = float(
+                os.environ.get("FOGSIM_HARDWARE_START_TIMEOUT", "5") or 5.0)
+        except Exception:
+            hardware_start_timeout = 5.0
+        hardware_start_timeout = max(1.0, hardware_start_timeout)
+        hardware_frame_seen = False
         while True:
             now = time.time()
             if now - last_heartbeat >= 0.1:
@@ -357,6 +391,27 @@ class WorkerSession:
             if self.postproc.error:
                 log(f"postproc error: {self.postproc.error}")
                 self.postproc.error = None
+            if self.renderer == "hardware" and not runtime_fallback:
+                try:
+                    if self.buf.processed.read().meta.valid:
+                        hardware_frame_seen = True
+                except Exception:
+                    pass
+                if (not hardware_frame_seen
+                        and time.monotonic() - webots_started_at
+                        >= hardware_start_timeout):
+                    log(f"hardware webots produced no frames in "
+                        f"{hardware_start_timeout:g}s; falling back to software renderer")
+                    _stop_process_group(self.webots, term_wait=1.0,
+                                        force_group=True)
+                    self.renderer = "software"
+                    self.renderer_prefix = []
+                    self.renderer_note = "runtime fallback after hardware startup stall"
+                    self.write_session_json()
+                    self.webots = launch_webots("software", [])
+                    webots_started_at = time.monotonic()
+                    runtime_fallback = True
+                    continue
             rc = self.webots.poll()
             if rc is not None:
                 if self.should_stop():
@@ -366,6 +421,8 @@ class WorkerSession:
                         and time.monotonic() - webots_started_at < 8.0):
                     log(f"hardware webots exited early rc={rc}; "
                         "falling back to software renderer")
+                    _stop_process_group(self.webots, term_wait=1.0,
+                                        force_group=True)
                     self.renderer = "software"
                     self.renderer_prefix = []
                     self.renderer_note = "runtime fallback after hardware failure"

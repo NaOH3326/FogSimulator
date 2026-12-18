@@ -154,9 +154,10 @@ def _extract_zip(data: bytes, root: Path,
             attr_mode = (info.external_attr >> 16) & 0xFFFF
             if attr_mode and stat.S_ISLNK(attr_mode):
                 raise ValidationError([f"archive contains a symlink: {rel.as_posix()}"])
-            if attr_mode and not (stat.S_ISREG(attr_mode) or stat.S_ISDIR(attr_mode)):
+            fmt = stat.S_IFMT(attr_mode) if attr_mode else 0
+            if attr_mode and fmt not in (0, stat.S_IFREG, stat.S_IFDIR):
                 raise ValidationError([f"archive contains an unsupported entry: {rel.as_posix()}"])
-            if info.is_dir() or (attr_mode and stat.S_ISDIR(attr_mode)):
+            if info.is_dir() or fmt == stat.S_IFDIR:
                 _ensure_dir(root, rel)
                 continue
             if files >= max_count:
