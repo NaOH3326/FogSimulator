@@ -11,7 +11,7 @@ Ackermann steering).  Run the session with envconfig `foggy_demo` to test the
 camera fog/noise/blur/IMU disturbances.
 
 Usage:
-  python3 user/examples/lap_demo.py <host> <port> <token> [options]
+  python3 user/examples/py/lap_demo.py <host> <port> <token> [options]
   --speed MPS            cruise speed (default 2.0)
   --lateral-accel MPS2   cornering lateral accel limit (default 12.0; braking preview uses it)
   --max-servo DEG        steering clamp in servo degrees (default 45)
@@ -32,8 +32,8 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from user.fogsim_api import (  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from user.api.py.fogsim_api import (  # noqa: E402
     ERR_NO_FRAME, ERR_NOT_READY, FogSimClient, FogSimError,
 )
 

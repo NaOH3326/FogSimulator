@@ -310,6 +310,77 @@ def validate_world_dir(directory: Path) -> Dict[str, Any]:
     return world
 
 
+def validate_route_data(route: Any, world: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Validate a generated route.json document."""
+    errors: List[str] = []
+    if not isinstance(route, dict):
+        raise ValidationError(["route.json must be a JSON object"])
+    if route.get("closed") is not True:
+        errors.append("route.closed must be true")
+    pts = route.get("points")
+    if not isinstance(pts, list) or not (3 <= len(pts) <= 200000):
+        errors.append("route.points must be a list of at least 3 points")
+    else:
+        w = h = None
+        if isinstance(world, dict):
+            try:
+                w = float(world["track"]["width_m"])
+                h = float(world["track"]["height_m"])
+            except Exception:
+                w = h = None
+        for i, p in enumerate(pts):
+            if not isinstance(p, (list, tuple)) or len(p) != 2:
+                errors.append(f"route.points[{i}] must be [x, y]")
+                break
+            if not (is_finite(p[0]) and is_finite(p[1])):
+                errors.append(f"route.points[{i}] must be finite")
+                break
+            if w is not None and h is not None:
+                if not (0.0 <= float(p[0]) <= w and 0.0 <= float(p[1]) <= h):
+                    errors.append(f"route.points[{i}] is outside the field")
+                    break
+    length = route.get("length_m")
+    if length is not None:
+        check_positive(errors, length, "route.length_m")
+    if errors:
+        raise ValidationError(errors)
+    return route
+
+
+def load_world_route(directory: Path,
+                     world: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Read and validate an optional world route.json; return None if absent/invalid."""
+    path = Path(directory) / "route.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return validate_route_data(data, world=world)
+    except Exception:
+        return None
+
+
+def save_world_route(directory: Path, route: Dict[str, Any]) -> Path:
+    """Atomically write a route.json into an existing world directory."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise ValidationError([f"world '{directory.name}' not found"])
+    validate_route_data(route)
+    path = directory / "route.json"
+    tmp = directory / f".route.tmp-{uuid.uuid4().hex[:8]}"
+    tmp.write_text(json.dumps(route, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8")
+    try:
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def upload_world(data_dir: Path, name: str, world_bytes: bytes, track_png_bytes: bytes,
                  overwrite: bool = False) -> Path:
     if not valid_name(name):
@@ -405,7 +476,8 @@ def list_worlds(data_dir: Path) -> List[Dict[str, Any]]:
         if not d.is_dir() or d.name.startswith("."):
             continue
         item: Dict[str, Any] = {"name": d.name, "valid": True, "errors": [],
-                                "world": None, "background": "default"}
+                                "world": None, "background": "default",
+                                "route": None}
         try:
             world = validate_world_dir(d)
             item["world"] = world
@@ -417,6 +489,16 @@ def list_worlds(data_dir: Path) -> List[Dict[str, Any]]:
                 "fog_polygons": len(tr.get("fog_polygons", []) or []),
                 "qr_codes": len(world.get("qr_codes", []) or []),
             }
+            route = load_world_route(d, world=world)
+            if route is not None:
+                stats = route.get("stats") if isinstance(route.get("stats"), dict) else {}
+                item["route"] = {
+                    "points": len(route.get("points", [])),
+                    "length_m": route.get("length_m"),
+                    "min_road_clearance_m": stats.get("min_road_clearance_m"),
+                    "max_curvature_1_m": stats.get("max_curvature_1_m"),
+                    "warnings": route.get("warnings", []),
+                }
         except ValidationError as exc:
             item["valid"] = False
             item["errors"] = exc.errors

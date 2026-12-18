@@ -1,0 +1,61 @@
+# docker/ — 镜像与部署
+
+这个目录包含 Webots 环境的 Dockerfile、入口脚本、控制器编译脚本和离线资源缓存。
+
+## 启动
+
+```bash
+docker compose up -d --build
+# 核显硬件渲染
+docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+# 强制软件渲染
+FOGSIM_RENDERER=software docker compose up -d
+# 修改宿主机端口
+FOGSIM_WEB_PORT=18000 FOGSIM_API_HOST_PORT=31000 docker compose up -d
+```
+
+容器里的网页服务监听 8000，API 网关监听 31000。compose 给 `/dev/shm` 分配了 4 GB，单个会话的共享内存大约占 24 MB。
+
+入口脚本会先把 `data/`、`/home/fogsim`、`/tmp/fogsim` 的属主改成 `FOGSIM_UID:FOGSIM_GID`，然后降权运行服务。如果宿主机用户不是 1000，可以用：
+
+```bash
+UID=$(id -u) GID=$(id -g) docker compose up -d
+```
+
+## 环境变量
+
+| 变量 | 用途 | 默认值 |
+| --- | --- | --- |
+| `FOGSIM_PASSWORD` | 网页登录密码 | `team-password` |
+| `FOGSIM_WEB_PORT` | 宿主机映射到容器 8000 的端口 | `8000` |
+| `FOGSIM_API_HOST_PORT` | 宿主机映射到容器 31000 的端口 | `31000` |
+| `FOGSIM_API_PORT` | 容器内 API 端口 | `31000` |
+| `FOGSIM_PUBLIC_HOST` | 会话信息里展示的主机名 | 空 |
+| `WEBOTS_MODE` | `realtime` 或 `fast` | `realtime` |
+| `MAX_SESSIONS` | 同时运行的会话上限，0 表示不限 | `0` |
+| `FOGSIM_START_TIMEOUT` | 会话启动超时，单位秒 | `120` |
+| `FOGSIM_UID` / `FOGSIM_GID` | 容器运行身份和 `data/` 属主 | `1000` |
+| `FOGSIM_RENDERER` | `auto`、`hardware` 或 `software` | `auto` |
+| `FOGSIM_MJPEG_QUALITY` | 网页 MJPEG 质量 | `88` |
+| `FOGSIM_ALGO_TIMEOUT_MS` | Algo View 多久没有新帧显示 NO SIGNAL | `1000` |
+| `FOGSIM_SEED_SAMPLES` | 启动时补全内置样例，设为 0 可关闭 | `1` |
+
+## 硬件渲染
+
+`compose.gpu.yaml` 会映射 `/dev/dri`。worker 在 `auto` 或 `hardware` 模式下检查 `vglrun` 和可写的 `/dev/dri/renderD*`，条件满足就通过 VirtualGL 和 EGL 运行 Webots，否则回退软件渲染。实际使用的渲染器和原因会写进会话的 `session.json` 与 `worker.log`。
+
+如果 render node 对容器内用户不可读，可以在 compose 覆盖文件里给容器加上宿主机的 render 或 video 用户组。
+
+## 维护与排查
+
+重新构建镜像用 `docker compose up -d --build`。在容器里跑全部测试用 `docker compose exec -T fogsim pytest -q`。想清空运行记录，先停止容器，再删除 `data/sessions/*` 和 `data/fogsim.db*`，自定义的 world、vehicle、envconfig 文件会留在 `data/` 里。
+
+常见情况：
+
+- 客户端收到 `NOT_READY`，说明会话还在启动，重试连接即可。
+- 收到 `BUSY`，说明这个 token 已经有别的连接，断开旧连接再重连。
+- 收到 `NO_FRAME`，可能是后处理还没产出画面，或者刚调用过 `CAM_INIT`，稍等再取。
+- 页面一直跳回登录，通常是容器重启后旧会话失效，重新登录并新建会话即可。
+- 画面黑或卡，可以查看 `data/sessions/<sid>/webots.log` 和 `worker.log`；软件渲染启动比较慢，可以适当调大 `FOGSIM_START_TIMEOUT`。
+- 硬件渲染没有生效时，看 `session.json` 里的 `renderer` 和 `renderer_note`，确认 `/dev/dri` 权限，或者先切回 `software`。
+- 端口冲突时修改 `FOGSIM_WEB_PORT` 或 `FOGSIM_API_HOST_PORT`。

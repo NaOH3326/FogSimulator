@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from user.fogsim_api import (
+from user.api.py.fogsim_api import (
     ERR_BAD_CONFIG, ERR_BAD_IMAGE, ERR_BAD_TOKEN, ERR_NO_FRAME,
     FogSimClient, FogSimError,
 )
@@ -117,14 +117,9 @@ def test_python_client_and_c_probe_against_gateway(manager, gateway, tmp_path):
 
 
 def test_client_examples_compile(tmp_path):
-    out = tmp_path / "line_follow"
-    subprocess.run(["gcc", "-std=c99", "-O2", "-Wall", "-Wextra",
-                    str(ROOT / "user" / "examples" / "line_follow.c"),
-                    "-o", str(out), "-lm"], check=True)
-    assert out.exists()
     lap = tmp_path / "lap_demo"
     r = subprocess.run(["gcc", "-std=c99", "-O2", "-Wall", "-Wextra",
-                        str(ROOT / "user" / "examples" / "lap_demo.c"),
+                        str(ROOT / "user" / "examples" / "c" / "lap_demo.c"),
                         "-o", str(lap), "-lm"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert not r.stderr.strip(), r.stderr

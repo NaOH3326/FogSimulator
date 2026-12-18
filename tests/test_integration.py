@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from user.fogsim_api import FogSimClient
+from user.api.py.fogsim_api import FogSimClient
 from portal.sessions import SessionManager
 from tests.util import start_gateway_thread
 

@@ -1,6 +1,6 @@
 """FogSim device SDK (Python, stdlib only, protocol v2).
 
-Mirrors user/fogsim_api.h. The API returns the real camera JPEG only; the
+Mirrors user/api/c/fogsim_api.h. The API returns the real camera JPEG only; the
 optional PUT_PROC processed-image return channel is for debug visualization.
 """
 

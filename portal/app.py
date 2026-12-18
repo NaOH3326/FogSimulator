@@ -17,7 +17,8 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import (
-    FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse,
+    FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response,
+    StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -35,10 +36,14 @@ from .envconfigs import (
 )
 from .validation import ValidationError, valid_name
 from .vehicles import delete_vehicle, list_vehicles, upload_vehicle
-from .worlds import delete_world, list_worlds, set_world_background, upload_world
+from .worlds import (
+    delete_world, list_worlds, load_world_route, set_world_background,
+    upload_world, validate_world_dir,
+)
 from .generators import (
-    create_vehicle_from_form, create_world_from_image_form,
-    create_world_from_shape_form,
+    create_route_from_form, create_vehicle_from_form,
+    create_world_from_image_form, create_world_from_shape_form,
+    world_route_header, world_route_preview,
 )
 from worker.envconfig import resolve_envconfig
 from worker.state import FMT_JPEG
@@ -637,12 +642,14 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
 
     # -- worlds / vehicles ------------------------------------------------
     def render_worlds(request: Request, error: Optional[str] = None, status: int = 200,
-                      open_gen: bool = False, open_upload: bool = False):
+                      open_gen: bool = False, open_upload: bool = False,
+                      open_route: bool = False, route_focus: str = ""):
         return TEMPLATES.TemplateResponse(
             request=request, name="worlds.html",
             context={**base_ctx(request), "worlds": list_worlds(manager.worlds_dir),
                      "error": error, "open_gen": open_gen,
-                     "open_upload": open_upload}, status_code=status)
+                     "open_upload": open_upload, "open_route": open_route,
+                     "route_focus": route_focus}, status_code=status)
 
     def render_vehicles(request: Request, error: Optional[str] = None, status: int = 200,
                         open_gen: bool = False, open_upload: bool = False):
@@ -653,10 +660,13 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
                      "open_upload": open_upload}, status_code=status)
 
     @app.get("/worlds", response_class=HTMLResponse)
-    async def worlds_page(request: Request):
+    async def worlds_page(request: Request, route: str = ""):
         if (r := auth.require_login(request)) is not None:
             return r
-        return render_worlds(request)
+        focus = route if valid_name(route) else ""
+        if focus and not (manager.worlds_dir / focus).is_dir():
+            focus = ""
+        return render_worlds(request, open_route=bool(focus), route_focus=focus)
 
     @app.post("/worlds/upload")
     async def worlds_upload(request: Request):
@@ -739,6 +749,71 @@ def create_app(data_dir: Optional[str] = None) -> FastAPI:
         except Exception as exc:
             return render_worlds(request, f"delete failed: {exc}", 500)
         return RedirectResponse("/worlds", status_code=303)
+
+    @app.post("/worlds/{name}/route")
+    async def worlds_route_generate(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        form = await request.form()
+        raw = str(form.get("waypoints", "[]"))
+        try:
+            create_route_from_form(manager.worlds_dir, name, raw)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return render_worlds(request, str(exc), status,
+                                 open_route=True, route_focus=name)
+        except Exception as exc:
+            return render_worlds(request, f"route generation failed: {exc}", 500,
+                                 open_route=True, route_focus=name)
+        return RedirectResponse(f"/worlds?route={name}", status_code=303)
+
+    @app.get("/worlds/{name}/route.json")
+    async def world_route_json(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        if not valid_name(name):
+            return HTMLResponse("bad name", status_code=404)
+        world_dir = manager.worlds_dir / name
+        if not world_dir.is_dir():
+            return HTMLResponse("not found", status_code=404)
+        try:
+            world = validate_world_dir(world_dir)
+        except ValidationError as exc:
+            return HTMLResponse(str(exc), status_code=404)
+        route = load_world_route(world_dir, world=world)
+        if route is None:
+            return HTMLResponse("route.json not found", status_code=404)
+        return JSONResponse(route)
+
+    @app.get("/worlds/{name}/route.png")
+    async def world_route_png(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            png = world_route_preview(manager.worlds_dir, name)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return HTMLResponse(str(exc), status_code=status)
+        except Exception as exc:
+            return HTMLResponse(f"route preview failed: {exc}", status_code=500)
+        return Response(content=png, media_type="image/png")
+
+    @app.get("/worlds/{name}/route.h")
+    async def world_route_header_download(request: Request, name: str):
+        if (r := auth.require_login(request)) is not None:
+            return r
+        try:
+            header = world_route_header(manager.worlds_dir, name)
+        except ValidationError as exc:
+            status = 404 if "not found" in str(exc) else 400
+            return HTMLResponse(str(exc), status_code=status)
+        except Exception as exc:
+            return HTMLResponse(f"route header generation failed: {exc}", status_code=500)
+        return Response(
+            content=header,
+            media_type="text/x-chdr; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{name}_route.h"'},
+        )
 
     @app.get("/vehicles", response_class=HTMLResponse)
     async def vehicles_page(request: Request):

@@ -6,6 +6,7 @@
   <title>FogSim · Worlds</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/worldgen.js" defer></script>
+  <script src="/static/routegen.js" defer></script>
 </head>
 <body>
 <header>
@@ -21,12 +22,13 @@
   <h1>Worlds</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <table>
-    <tr><th>Thumb</th><th>Name</th><th>Size</th><th>背景</th><th>操作</th></tr>
+    <tr><th>Thumb</th><th>Name</th><th>Size</th><th>路线</th><th>背景</th><th>操作</th></tr>
     {% for w in worlds %}
     <tr>
       <td>{% if w.valid %}<img class="thumb" src="/worlds/{{ w.name }}/track.png" alt="track">{% endif %}</td>
       <td>{{ w.name }}{% if not w.valid %}<div class="error">{{ w.errors | join('; ') }}</div>{% endif %}</td>
       <td>{% if w.summary %}{{ w.summary.width_m }}×{{ w.summary.height_m }} m · {{ w.summary.obstacles }} 障碍{% if w.summary.qr_codes %} · {{ w.summary.qr_codes }} QR{% endif %}{% endif %}</td>
+      <td>{% if w.route %}<a href="/worlds/{{ w.name }}/route.png" target="_blank">{{ w.route.length_m }} m</a><div class="wg-hint">{{ w.route.points }} 点 · <a href="/worlds/{{ w.name }}/route.json">route.json</a></div><form method="get" action="/worlds/{{ w.name }}/route.h" class="inline"><button type="submit" class="small">生成头文件</button></form>{% elif w.valid %}—{% endif %}</td>
       <td>
         <form method="post" action="/worlds/{{ w.name }}/background" class="inline">
           <select name="background" class="bg-select" onchange="this.form.submit()">
@@ -119,6 +121,40 @@
           <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
         </div>
         <div class="form-actions"><button type="submit">生成 World</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="collapsible" id="rg-panel" {% if open_route %}open{% endif %}>
+    <summary>生成路线</summary>
+    <div class="details-body">
+      {% if route_focus %}<p class="notice">已为 {{ route_focus }} 生成路线。</p>{% endif %}
+      <div class="wg-hint">选择 World 后在赛道上依次点击路径点，系统会沿赛道自动连接并闭合为一条路线；至少需要 2 个路径点，静态障碍会自动绕开。结果保存为该 World 目录下的 route.json。</div>
+      <form id="rg-form" method="post" action="/worlds/{{ route_focus or (worlds[0].name if worlds else '') }}/route">
+        <div class="form-grid">
+          <label>World
+            <select id="rg-world" name="world" required>
+              {% for w in worlds %}{% if w.valid %}
+              <option value="{{ w.name }}" data-width="{{ w.summary.width_m }}" data-height="{{ w.summary.height_m }}" data-start-x="{{ w.world.track.start.x }}" data-start-y="{{ w.world.track.start.y }}" data-has-route="{{ 1 if w.route else 0 }}" {% if route_focus == w.name %}selected{% endif %}>{{ w.name }}</option>
+              {% endif %}{% endfor %}
+            </select>
+          </label>
+        </div>
+        <input type="hidden" name="waypoints" id="rg-waypoints" value="[]">
+        <div class="wg-editor">
+          <div class="wg-canvas-wrap">
+            <div class="wg-toolbar">
+              <button type="button" class="small" id="rg-undo">撤销上一点</button>
+              <button type="button" class="small" id="rg-clear">清空</button>
+              <button type="button" class="small" id="rg-reset-start">恢复起点</button>
+              <span class="wg-hint" id="rg-status"></span>
+            </div>
+            <div class="wg-placeholder" id="rg-placeholder">选择 World 后在此点击放置路线点</div>
+            <canvas id="rg-canvas" width="800" height="500" style="display:none"></canvas>
+          </div>
+          <div class="wg-panel" id="rg-panel-list"></div>
+        </div>
+        <div class="form-actions"><button type="submit">生成路线</button></div>
       </form>
     </div>
   </details>

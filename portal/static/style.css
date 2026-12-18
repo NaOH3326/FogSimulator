@@ -382,7 +382,7 @@ details.collapsible + details.collapsible { margin-top: 10px; }
   border-radius: 10px;
   padding: 8px;
 }
-#wg-canvas {
+#wg-canvas, #rg-canvas {
   display: block;
   width: 100%;
   height: auto;

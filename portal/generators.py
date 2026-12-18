@@ -15,11 +15,17 @@ from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
 
+from worker.routegen import (
+    RouteError, plan_route, render_route_header, render_route_preview,
+)
 from worker.skybox import SKYBOX_THEMES
 
 from .validation import ValidationError, valid_name
 from .vehicles import upload_vehicle, validate_vehicle_data
-from .worlds import MAX_FIELD_M, MAX_TRACK_DIM, MAX_UPLOAD_BYTES, upload_world
+from .worlds import (
+    MAX_FIELD_M, MAX_TRACK_DIM, MAX_UPLOAD_BYTES, load_world_route,
+    save_world_route, upload_world, validate_world_dir,
+)
 
 WORLD_SHAPES = ("oval", "stadium")
 
@@ -387,3 +393,64 @@ def create_vehicle_from_form(data_dir: Path, form: Any) -> Path:
     vehicle = vehicle_from_form(form)
     payload = json.dumps(vehicle, ensure_ascii=False, indent=2).encode("utf-8")
     return upload_vehicle(data_dir, name, payload, overwrite=overwrite)
+
+
+# -- route generation --------------------------------------------------------
+
+def create_route_from_form(data_dir: Path, name: str, raw_waypoints: Any) -> Dict[str, Any]:
+    """Plan and save a closed lap route for an existing world."""
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    world_dir = Path(data_dir) / name
+    if not world_dir.is_dir():
+        raise ValidationError([f"world '{name}' not found"])
+    world = validate_world_dir(world_dir)
+    if isinstance(raw_waypoints, str):
+        try:
+            waypoints = json.loads(raw_waypoints)
+        except Exception:
+            raise ValidationError(["waypoints must be valid JSON"])
+    else:
+        waypoints = raw_waypoints
+    try:
+        route = plan_route(world_dir / "track.png", world, waypoints)
+    except RouteError as exc:
+        raise ValidationError([str(exc)])
+    route["id"] = name
+    save_world_route(world_dir, route)
+    return route
+
+
+def world_route_preview(data_dir: Path, name: str) -> bytes:
+    """Return PNG bytes of the saved route overlaid on the world's track."""
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    world_dir = Path(data_dir) / name
+    if not world_dir.is_dir():
+        raise ValidationError([f"world '{name}' not found"])
+    world = validate_world_dir(world_dir)
+    route = load_world_route(world_dir, world=world)
+    if route is None:
+        raise ValidationError(["route.json not found"])
+    try:
+        return render_route_preview(world_dir / "track.png", world, route)
+    except RouteError as exc:
+        raise ValidationError([str(exc)])
+
+
+def world_route_header(data_dir: Path, name: str) -> str:
+    """Return C header text for the saved route of a world."""
+    if not valid_name(name):
+        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+    world_dir = Path(data_dir) / name
+    if not world_dir.is_dir():
+        raise ValidationError([f"world '{name}' not found"])
+    world = validate_world_dir(world_dir)
+    route = load_world_route(world_dir, world=world)
+    if route is None:
+        raise ValidationError(["route.json not found"])
+    try:
+        return render_route_header(route, name=name)
+    except RouteError as exc:
+        raise ValidationError([str(exc)])
+

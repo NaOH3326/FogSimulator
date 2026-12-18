@@ -18,7 +18,7 @@ WORLD_DIR = ROOT / "samples" / "worlds" / "national2025"
 
 def _load_lap_demo():
     spec = importlib.util.spec_from_file_location(
-        "lap_demo", ROOT / "user" / "examples" / "lap_demo.py")
+        "lap_demo", ROOT / "user" / "examples" / "py" / "lap_demo.py")
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
@@ -71,7 +71,7 @@ def test_national2025_world_is_valid_and_generates():
     assert 33.0 < length < 40.0
     assert np.hypot(pts[0, 0] - start["x"], pts[0, 1] - start["y"]) < 0.01
     assert (WORLD_DIR / "route.json").is_file()
-    assert (ROOT / "user" / "examples" / "national2025_route.h").is_file()
+    assert (ROOT / "user" / "examples" / "c" / "national2025_route.h").is_file()
     # Obstacle avoidance: route is shifted right of the box right edge.
     obs_xy = np.array([ob["x"], ob["y"]])
     i_obs = int(np.argmin(np.hypot(pts[:, 0] - obs_xy[0], pts[:, 1] - obs_xy[1])))
