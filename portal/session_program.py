@@ -80,6 +80,8 @@ class ProgramMixin:
                 return None
             if status in ("failed", "stopped", "preparing", "idle"):
                 return f"session is {status}"
+            if status == "stopping":
+                return "stopped"
             if time.monotonic() >= deadline:
                 return "simulation start timeout"
             time.sleep(0.1)
@@ -116,7 +118,8 @@ class ProgramMixin:
         sock = Path(self.api_socket_path(sid))
         pp = runner.ProgramProcess(
             workspace=ws, api_socket_path=sock, session=sid,
-            run_command=state.run_command, timeout_s=state.timeout_s)
+            run_command=state.run_command, timeout_s=state.timeout_s,
+            output_path=sdir / "controller.log")
         with self._program_mu:
             if state.stop_event.is_set():
                 payload = {

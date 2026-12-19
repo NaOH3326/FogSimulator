@@ -101,6 +101,16 @@ def register_headless_routes(app: FastAPI, ctx) -> None:
         except JobNotFound:
             return JSONResponse({"error": "job not found"}, status_code=404)
 
+    @app.post("/api/v1/headless/runs/{job_id}/cancel")
+    async def headless_cancel(request: Request, job_id: str):
+        if not auth.is_authorized(request):
+            return _api_unauthorized()
+        try:
+            payload = await job_manager.cancel_job(job_id)
+        except JobNotFound:
+            return JSONResponse({"error": "job not found"}, status_code=404)
+        return JSONResponse(payload)
+
     @app.get("/api/v1/headless/runs/{job_id}/shell")
     async def headless_shell(request: Request, job_id: str):
         if not auth.is_authorized(request):

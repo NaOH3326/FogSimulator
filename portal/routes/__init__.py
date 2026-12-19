@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .api_assets import register_api_asset_routes
 from .assets import register_asset_routes
 from .auth import register_auth_routes
 from .headless import register_headless_routes
@@ -18,4 +19,5 @@ def register_routes(app, ctx) -> None:
     register_stream_routes(app, ctx)
     register_recording_routes(app, ctx)
     register_asset_routes(app, ctx)
+    register_api_asset_routes(app, ctx)
     register_headless_routes(app, ctx)

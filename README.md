@@ -44,7 +44,7 @@ docker compose up -d --build
 | `user/` | 下位机 SDK、协议说明与示例程序 | [user/README.md](user/README.md) |
 | `samples/` | 内置赛道、车辆与扰动预设 | [samples/README.md](samples/README.md) |
 | `docker/` | 镜像构建、环境变量、硬件渲染与排查 | [docker/README.md](docker/README.md) |
-| `docs/HEADLESS_AGENT.md` | agent headless HTTP 提交与日志读取 | [docs/HEADLESS_AGENT.md](docs/HEADLESS_AGENT.md) |
+| `docs/HEADLESS_AGENT.md` | agent headless HTTP 提交、取消、实时日志与配置管理 | [docs/HEADLESS_AGENT.md](docs/HEADLESS_AGENT.md) |
 
 ## 常用命令
 

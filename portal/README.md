@@ -21,7 +21,8 @@ portal 是 FastAPI 应用，提供登录、World / Vehicle / Envconfig 管理、
 - 视图：`GET /s/<sid>/cam.mjpg`、`free.mjpg`、`user.mjpg`、`user/state`、`POST /s/<sid>/view`。
 - 录像：`POST /s/<sid>/recordings/start|stop`、`GET /s/<sid>/recordings`、`GET /s/<sid>/recordings/<name>.mp4`。
 - 配置管理：`/worlds/upload`、`/worlds/generate`、`/worlds/{name}/edit`、`/worlds/{name}/route`、`/worlds/{name}/route.h` 等；`/vehicles/upload`、`/vehicles/generate`、`/vehicles/{name}/edit`；`/envconfigs/create`、`/envconfigs/upload`。
-- headless：`POST /api/v1/headless/runs`、`GET /api/v1/headless/runs/<job_id>`、`/result`、`/shell`、`/logs`、`/logs/<name>`。
+- headless：`POST /api/v1/headless/runs`、`GET /api/v1/headless/runs/<job_id>`、`/result`、`/shell`、`/logs`、`/logs/<name>`、`POST /api/v1/headless/runs/<job_id>/cancel`。
+- 配置管理 API（Bearer 或登录态）：`/api/v1/worlds`、`/api/v1/vehicles`、`/api/v1/envconfigs` 的列表、创建、详情、PUT/PATCH、删除及 World 路线接口。
 
 ## 说明
 

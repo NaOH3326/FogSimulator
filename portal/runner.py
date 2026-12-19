@@ -85,7 +85,8 @@ class ProgramProcess:
                  timeout_s: Optional[float] = None, backend: Optional[str] = None,
                  memory_mb: Optional[int] = None, fsize_mb: int = 200,
                  max_procs: int = 256,
-                 max_output_bytes: Optional[int] = None):
+                 max_output_bytes: Optional[int] = None,
+                 output_path: Optional[Path] = None):
         self.workspace = Path(workspace).resolve()
         self.api_socket_path = Path(api_socket_path).resolve()
         self.session = str(session)
@@ -98,6 +99,7 @@ class ProgramProcess:
         self.fsize_mb = int(fsize_mb)
         self.max_procs = int(max_procs)
         self.max_output_bytes = int(max_output_bytes or run_log_bytes())
+        self.output_path = Path(output_path) if output_path is not None else None
         self._stop_event = threading.Event()
         self._proc: Optional[subprocess.Popen] = None
         self._out = None
@@ -128,7 +130,14 @@ class ProgramProcess:
             workspace_readonly=True, api_socket_path=self.api_socket_path,
             fogsim_session=self.session,
         )
-        self._out = tempfile.TemporaryFile()
+        if self.output_path is not None:
+            try:
+                self.output_path.parent.mkdir(parents=True, exist_ok=True)
+                self._out = open(self.output_path, "w+b")
+            except OSError as exc:
+                raise SandboxError(f"failed to open output log: {exc}")
+        else:
+            self._out = tempfile.TemporaryFile()
         try:
             self._proc = subprocess.Popen(
                 argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,

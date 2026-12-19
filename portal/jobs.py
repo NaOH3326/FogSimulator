@@ -122,6 +122,7 @@ class HeadlessJobManager:
         data["urls"] = {
             "self": base, "result": f"{base}/result",
             "shell": f"{base}/shell", "logs": f"{base}/logs",
+            "cancel": f"{base}/cancel",
         }
         data["shell_bytes"] = len(self.shell_text(jid).encode("utf-8"))
         return data
@@ -245,6 +246,39 @@ class HeadlessJobManager:
         self._tasks[jid] = asyncio.create_task(self._run_job(jid))
         return self.public(job)
 
+    async def cancel_job(self, jid: str) -> Dict[str, Any]:
+        job = self._get(jid)
+        if job.get("status") not in JOB_ACTIVE:
+            return self.result_payload(jid)
+        job["cancel_requested"] = True
+        sid = job.get("sid")
+        if sid:
+            try:
+                await asyncio.to_thread(self.sessions.stop_program, str(sid), True)
+            except Exception:
+                pass
+            try:
+                await self.sessions.stop_sid(str(sid))
+            except Exception:
+                pass
+        task = self._tasks.get(jid)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 3.0
+        while job.get("status") in JOB_ACTIVE and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+            if task is not None and task.done():
+                break
+        if job.get("status") in JOB_ACTIVE:
+            if task is not None and not task.done():
+                task.cancel()
+            job["status"] = "cancelled"
+            job["phase"] = "finished"
+            job["error"] = "cancelled by user"
+            job["timed_out"] = False
+            job["finished_at"] = utc_now()
+            self._persist(jid, job)
+        return self.result_payload(jid)
+
     async def _run_job(self, jid: str) -> None:
         job = self._jobs.get(jid)
         if job is None:
@@ -266,29 +300,39 @@ class HeadlessJobManager:
                 if loop.time() >= deadline:
                     raise RuntimeError("simulation start timeout")
                 await asyncio.sleep(0.1)
+            if job.get("cancel_requested"):
+                raise RuntimeError("cancelled by user")
             job["phase"] = "running"
             job["status"] = "running"
             job["started_at"] = utc_now()
             self._persist(jid, job)
             result = await asyncio.to_thread(
                 self.sessions.run_program_blocking, sid, job.get("timeout_s"))
-            job["status"] = result.get("status") or "runtime_error"
             job["phase"] = "finished"
+            if job.get("cancel_requested"):
+                job["status"] = "cancelled"
+                job["error"] = "cancelled by user"
+            else:
+                job["status"] = result.get("status") or "runtime_error"
+                job["error"] = result.get("error")
             job["exit_code"] = result.get("returncode")
             job["timed_out"] = bool(result.get("timed_out"))
-            job["error"] = result.get("error")
             job["duration_ms"] = result.get("duration_ms")
             job["finished_at"] = utc_now()
         except asyncio.CancelledError:
-            job["status"] = "failed"
+            job["status"] = "cancelled" if job.get("cancel_requested") else "failed"
             job["phase"] = "finished"
-            job["error"] = "job cancelled"
+            job["error"] = "cancelled by user" if job.get("cancel_requested") else "job cancelled"
             job["finished_at"] = utc_now()
             raise
         except Exception as exc:
-            job["status"] = "runtime_error" if job.get("started_at") else "failed"
             job["phase"] = "finished"
-            job["error"] = str(exc)
+            if job.get("cancel_requested"):
+                job["status"] = "cancelled"
+                job["error"] = "cancelled by user"
+            else:
+                job["status"] = "runtime_error" if job.get("started_at") else "failed"
+                job["error"] = str(exc)
             job["finished_at"] = utc_now()
         finally:
             self._persist(jid, job)
