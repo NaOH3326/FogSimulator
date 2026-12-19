@@ -54,10 +54,14 @@ def test_session_ajax_feedback_and_upload_log(data_dir, shm_root, monkeypatch):
         assert r.status_code == 409 and r.json()["ok"] is False
         page = client.get(f"/s/{sid}")
         assert "app.js" in page.text
+        assert "theme.js" in page.text
+        assert "background.js" in page.text
         assert "toast-stack" in client.get("/static/style.css").text
         js = client.get("/static/app.js").text
         assert "FogToast" in js and "X-Requested-With" in js
         assert "app.js" in client.get("/login").text
+        assert "theme.js" in client.get("/login").text
+        assert "background.js" in client.get("/login").text
 
 
 def test_portal_smoke(data_dir, shm_root, monkeypatch):
@@ -75,11 +79,25 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         r = client.get("/")
         assert r.status_code == 200 and "FogSim" in r.text and "demo" in r.text
         assert "designed by" in r.text and "钠的水溶液" in r.text
+        assert "/static/theme.js?v=" in r.text
         css = client.get("/static/style.css").text
         assert ".views-grid {" in css
         assert ".views-row.bottom {" in css
+        assert "@font-face" in css and "Fusion Pixel Mono" in css
+        assert ".theme-panel {" in css
+        assert ".bg-canvas {" in css and "@keyframes grid-drift" in css
+        theme = client.get("/static/theme.js").text
+        assert "FogTheme" in theme and "phosphor-green" in theme
+        assert "localStorage" in theme and "fogsim:theme-change" in theme
+        bg = client.get("/static/background.js").text
+        assert "requestAnimationFrame" in bg and "prefers-reduced-motion" in bg
+        assert "bg-canvas" in bg
+        assert client.get("/static/fonts/fusion-pixel-12px-monospaced-zh_hans.ttf.woff2").status_code == 200
+        assert client.get("/static/fonts/fusion-pixel-12px-proportional-zh_hans.ttf.woff2").status_code == 200
         r = client.get("/worlds")
         assert r.status_code == 200 and "demo" in r.text
+        assert "theme.js" in r.text
+        assert "background.js" in r.text
         assert "/worlds/demo/track.png" in r.text
         assert client.get("/worlds/demo/track.png").status_code == 200
         assert 'id="wg-panel"' in r.text

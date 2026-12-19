@@ -5,11 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FogSim · Login</title>
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
+  <script src="{{ static_url('theme.js') }}"></script>
+  <script src="{{ static_url('background.js') }}" defer></script>
   <script src="{{ static_url('app.js') }}" defer></script>
 </head>
 <body>
   <main class="card">
-    <h1>FogSim</h1>
+    <pre class="ascii-logo" aria-hidden="true"> ______   ____   ____   ____  ____  __  __
+|  ____| / __ \ / ___| / ___|/ __ \|  \/  |
+| |__   | |  | | |  _  \___ \| |  | | |\/| |
+|  __|  | |  | | |_| |  ___) | |  | | |  | |
+| |     | |__| | |___/ |____/| |__| | |  | |
+|_|      \____/ \____|       \____/|_|  |_|</pre>
+    <h1 class="sr-only">FogSim</h1>
+    <div class="login-prompt">FOGSIM // AUTH TERMINAL</div>
     <form method="post" action="/login">
       <label>Password <input type="password" name="password" autofocus required></label>
       <button type="submit">Login</button>

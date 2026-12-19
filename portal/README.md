@@ -29,4 +29,6 @@ portal 是 FastAPI 应用，提供登录、World / Vehicle / Envconfig 管理、
 - 上传覆盖 `workspace/` 并清除旧构建产物；`/compile` 触发编译，`/run` 触发运行。
 - `/s/<sid>/shell` 与 `/api/v1/headless/runs/<job_id>/shell` 返回同一份 shell 文本，支持登录态或 `Authorization: Bearer $FOGSIM_API_KEY`。
 - 数据位于 `FOGSIM_DATA_DIR`（默认 `/data`）：`worlds/`、`vehicles/`、`envconfigs/`、`sessions/` 和 `fogsim.db`。
+- 前端主题：`static/theme.js` 注册 CSS 颜色 token（`--bg`、`--panel`、`--line`、`--text`、`--accent`、`--accent-2`、`--ok`、`--warn`、`--danger` 等），提供内置预设与页头 `[ THEME ]` 调色面板；自定义结果保存在浏览器 `localStorage`（`fogsim.theme.v1`）。像素字体位于 `static/fonts/`（Fusion Pixel 12px，OFL-1.1）。
+- 动态背景：`static/background.js` 在页面最底层创建固定 Canvas ASCII 数据流与扫描带，随主题色更新；`prefers-reduced-motion` 下退化为静态图案，CSS 网格缓慢漂移。
 - 环境变量见 [../docker/README.md](../docker/README.md)；客户端协议见 [../user/README.md](../user/README.md)；配置字段见 [../worker/README.md](../worker/README.md)。
