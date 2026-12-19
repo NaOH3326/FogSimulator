@@ -6,8 +6,58 @@ import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 
+from portal import auth
 from portal.app import create_app
 from tests.util import SpawnRecorder
+
+
+def test_session_ajax_feedback_and_upload_log(data_dir, shm_root, monkeypatch):
+    monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
+    monkeypatch.setenv("FOGSIM_SHM_DIR", str(shm_root))
+    monkeypatch.setenv("FOGSIM_SANDBOX", "local")
+    auth.clear_login_failures()
+    app = create_app(data_dir=str(data_dir))
+    ajax = {"X-Requested-With": "fetch"}
+    with TestClient(app, follow_redirects=False) as client:
+        r = client.post("/login", data={"password": "bad"}, headers=ajax)
+        assert r.status_code == 401 and r.json()["ok"] is False
+        r = client.post("/login", data={"password": "pw"}, headers=ajax)
+        assert r.status_code == 200 and r.json()["redirect"] == "/"
+        mgr = app.state.manager
+        mgr._spawn = SpawnRecorder(pid=661001)
+        mgr.monitor_once = lambda: None
+        r = client.post("/sessions/new", headers=ajax, data={
+            "world": "demo", "vehicle": "demo_car"})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        sid = r.json()["redirect"].removeprefix("/s/")
+        mgr.update_status(sid, "running", ("starting",))
+        r = client.post(f"/s/{sid}/upload", headers=ajax, files={
+            "file": ("app.py", b"print('hi', flush=True)\n", "text/plain")})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ok"] is True and body["files"] == 1
+        assert "已上传 app.py" in body["message"]
+        assert "[upload] app.py" in mgr.shell_text(sid)
+        r = client.post(f"/s/{sid}/run", headers=ajax)
+        assert r.status_code == 409 and r.json()["ok"] is False
+        assert "compile" in r.json()["error"]
+        r = client.post(f"/s/{sid}/compile", headers=ajax)
+        assert r.status_code == 200 and r.json()["ok"] is True
+        assert "编译成功" in r.json()["message"]
+        r = client.post(f"/s/{sid}/upload", headers=ajax, files={
+            "file": ("bad.c", b"int main(void) { bad }\n", "text/plain")})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        r = client.post(f"/s/{sid}/compile", headers=ajax)
+        assert r.status_code == 200 and r.json()["ok"] is False
+        assert "编译失败" in r.json()["error"]
+        r = client.post(f"/s/{sid}/pause", headers=ajax)
+        assert r.status_code == 409 and r.json()["ok"] is False
+        page = client.get(f"/s/{sid}")
+        assert "app.js" in page.text
+        assert "toast-stack" in client.get("/static/style.css").text
+        js = client.get("/static/app.js").text
+        assert "FogToast" in js and "X-Requested-With" in js
+        assert "app.js" in client.get("/login").text
 
 
 def test_portal_smoke(data_dir, shm_root, monkeypatch):

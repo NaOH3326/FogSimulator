@@ -8,6 +8,15 @@ from typing import Any, Optional
 from .validation import ValidationError
 
 
+def wants_json(request: Any) -> bool:
+    """True for fetch/AJAX form posts that expect a JSON status payload."""
+    if str(request.headers.get("x-requested-with", "")).strip().lower() in (
+            "fetch", "xmlhttprequest"):
+        return True
+    accept = str(request.headers.get("accept", "")).lower()
+    return "application/json" in accept and "text/html" not in accept
+
+
 def form_str(form: Any, key: str, default: str = "") -> str:
     v = form.get(key, default)
     return default if v is None else str(v)

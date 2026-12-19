@@ -2,6 +2,8 @@
 
 FogSim 是基于 Webots 的智能车仿真平台。浏览器中可以创建会话、查看 Free View 与 Camera View、控制小车并查看下位机回传图像；用户程序通过会话内 Unix socket 或外部 TCP 读取相机 JPEG 与 IMU，并可推回调试图像。环境与传感器扰动由 envconfig 配置。仓库内置 `national2025` 赛道及 Python / C99 示例。
 
+支持agent协同开发及自动化测试,大部分功能可headless
+
 > designed by 钠的水溶液
 
 ## 快速开始

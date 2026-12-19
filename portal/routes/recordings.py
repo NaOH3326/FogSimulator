@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from .. import auth
+from ..formutil import wants_json
 from ..recording import RecordingError
 from ..sessions import SessionNotFound
 from ..validation import valid_name
@@ -22,22 +23,35 @@ def register_recording_routes(app: FastAPI, ctx) -> None:
     async def recording_start(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
+        ajax = wants_json(request)
         try:
             await asyncio.to_thread(manager.recording.start, sid)
         except SessionNotFound:
+            if ajax:
+                return JSONResponse({"ok": False, "error": "no active session"},
+                                    status_code=404)
             return HTMLResponse("no active session", status_code=404)
         except RecordingError as exc:
+            if ajax:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
             return HTMLResponse(html.escape(str(exc)), status_code=409)
+        if ajax:
+            return JSONResponse({"ok": True, "message": "已开始录像"})
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
     @app.post("/s/{sid}/recordings/stop")
     async def recording_stop(request: Request, sid: str):
         if (r := auth.require_login(request)) is not None:
             return r
+        ajax = wants_json(request)
         try:
             await asyncio.to_thread(manager.recording.stop, sid)
         except Exception as exc:
+            if ajax:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
             return HTMLResponse(html.escape(str(exc)), status_code=500)
+        if ajax:
+            return JSONResponse({"ok": True, "message": "已停止录像"})
         return RedirectResponse(f"/s/{sid}", status_code=303)
 
     @app.get("/s/{sid}/recordings")

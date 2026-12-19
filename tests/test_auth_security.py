@@ -18,6 +18,10 @@ def test_login_rate_limit_and_cookie_flags(data_dir, shm_root, monkeypatch):
             assert client.post("/login", data={"password": "bad"}).status_code == 401
             assert client.post("/login", data={"password": "bad"}).status_code == 401
             assert client.post("/login", data={"password": "pw"}).status_code == 429
+            r = client.post("/login", data={"password": "pw"},
+                            headers={"X-Requested-With": "fetch"})
+            assert r.status_code == 429 and r.json()["ok"] is False
+            assert "Too many" in r.json()["error"]
             assert auth.login_allowed("testclient") is False
         auth.clear_login_failures()
         monkeypatch.setenv("FOGSIM_COOKIE_SECURE", "1")

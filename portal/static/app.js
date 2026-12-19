@@ -97,6 +97,7 @@
   }
   poll();
   timer = setInterval(poll, 1000);
+  window.addEventListener("fogsim:shell-refresh", poll);
 })();
 
 // Lower-controller algo view: poll /user/state and overlay NO SIGNAL on loss.
@@ -148,4 +149,131 @@
 
   poll();
   setInterval(poll, 300);
+})();
+
+// Small toast stack shared by AJAX forms.
+(function () {
+  let stack = null;
+  function ensureStack() {
+    if (stack && document.body.contains(stack)) return stack;
+    stack = document.getElementById("toast-stack");
+    if (!stack) {
+      stack = document.createElement("div");
+      stack.id = "toast-stack";
+      stack.className = "toast-stack";
+      stack.setAttribute("aria-live", "polite");
+      document.body.appendChild(stack);
+    }
+    return stack;
+  }
+  function show(message, type, ms) {
+    const text = String(message || "").trim();
+    if (!text || !document.body) return null;
+    const root = ensureStack();
+    while (root.children.length >= 5) root.removeChild(root.firstElementChild);
+    const el = document.createElement("div");
+    el.className = "toast " + (type === "success" || type === "error" ? type : "info");
+    el.textContent = text;
+    let timer = null;
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 220);
+    };
+    el.addEventListener("click", dismiss);
+    root.appendChild(el);
+    timer = setTimeout(dismiss, Math.max(1200, Number(ms) || 3600));
+    return el;
+  }
+  window.FogToast = {
+    show,
+    success: (m, ms) => show(m, "success", ms),
+    error: (m, ms) => show(m, "error", ms),
+    info: (m, ms) => show(m, "info", ms),
+  };
+})();
+
+// progressive AJAX for session/page actions (inline toast instead of error pages)
+(function () {
+  const patterns = [
+    /^\/login$/,
+    /^\/sessions\/new$/,
+    /^\/sessions\/clear-finished$/,
+    /^\/sessions\/[^/]+\/delete$/,
+    /^\/s\/[^/]+\/(upload|compile|run|stop-program|pause|resume|reset|recordings\/start|recordings\/stop|stop)$/,
+  ];
+  function actionPath(raw) {
+    try { return new URL(raw || location.href, location.origin).pathname; }
+    catch (e) { return ""; }
+  }
+  function setBusy(form, busy) {
+    form.querySelectorAll("button, input[type='submit']").forEach((b) => {
+      if (busy) {
+        if (b.dataset.prevDisabled === undefined) {
+          b.dataset.prevDisabled = b.disabled ? "1" : "0";
+        }
+        b.disabled = true;
+      } else {
+        b.disabled = b.dataset.prevDisabled === "1";
+        delete b.dataset.prevDisabled;
+      }
+    });
+  }
+  function toastError(msg) {
+    if (window.FogToast) window.FogToast.error(msg, 5200);
+    else window.alert(msg);
+  }
+  function plainText(html) {
+    return String(html || "").replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ").trim().slice(0, 400);
+  }
+  document.addEventListener("submit", async (ev) => {
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (ev.defaultPrevented) return;
+    if (String(form.getAttribute("method") || "get").toLowerCase() !== "post") return;
+    const action = form.getAttribute("action") || location.href;
+    const path = actionPath(action);
+    if (!patterns.some((re) => re.test(path))) return;
+    ev.preventDefault();
+    if (form.dataset.busy === "1") return;
+    form.dataset.busy = "1";
+    setBusy(form, true);
+    try {
+      const res = await fetch(action, {
+        method: "POST",
+        body: new FormData(form),
+        headers: { "X-Requested-With": "fetch", "Accept": "application/json" },
+        credentials: "same-origin",
+      });
+      const ctype = (res.headers.get("content-type") || "").toLowerCase();
+      if (!ctype.includes("application/json")) {
+        if (res.redirected) {
+          window.location.href = res.url;
+          return;
+        }
+        throw new Error(plainText(await res.text()) || ("HTTP " + res.status));
+      }
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error("HTTP " + res.status);
+      if (res.ok && data.ok !== false) {
+        if (path.endsWith("/upload")) form.reset();
+        if (data.message && window.FogToast) window.FogToast.success(data.message);
+        if (data.redirect) {
+          setTimeout(() => { window.location.href = data.redirect; },
+                    data.message ? 220 : 0);
+          return;
+        }
+        window.dispatchEvent(new Event("fogsim:shell-refresh"));
+      } else {
+        toastError(data.error || ("请求失败（HTTP " + res.status + "）"));
+        window.dispatchEvent(new Event("fogsim:shell-refresh"));
+      }
+    } catch (err) {
+      toastError((err && err.message) ? err.message : "请求失败");
+    } finally {
+      form.dataset.busy = "0";
+      setBusy(form, false);
+    }
+  });
 })();
