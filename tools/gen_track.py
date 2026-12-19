@@ -27,6 +27,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.trackdraw import draw_zebra  # noqa: E402
+
 W_M = 7.416
 H_M = 5.235
 SCALE = 200  # px/m
@@ -101,30 +104,6 @@ def extract_road_mask(ref_path: Path = Path(
     return road
 
 
-def _draw_zebra(img: np.ndarray, x: float, y: float, heading: float,
-                lane_w: float, scale: float) -> None:
-    """Black/white zebra band across the lane at (x, y) heading `heading`."""
-    t = np.array([math.cos(heading), math.sin(heading)])
-    nrm = np.array([-t[1], t[0]])
-    p = np.array([x, y])
-    band_len = 0.28
-    nx = 9
-    rows = 2
-    for row in range(rows):
-        for j in range(nx):
-            if (j + row) % 2 == 0:
-                continue
-            a = -lane_w / 2 + lane_w * j / nx
-            b = -lane_w / 2 + lane_w * (j + 1) / nx
-            s0 = -band_len / 2 + band_len * row / rows
-            s1 = s0 + band_len / rows
-            quad = []
-            for s, q in ((s0, a), (s1, a), (s1, b), (s0, b)):
-                v = p + t * s + nrm * q
-                quad.append([v[0] * scale, (H_M - v[1]) * scale])
-            cv2.fillConvexPoly(img, np.round(np.array(quad)).astype(np.int32), 25)
-
-
 def build_track(ref_path: Path):
     """Return (clean track texture, road mask, summary dict)."""
     src_road = extract_road_mask(ref_path)
@@ -149,7 +128,7 @@ def build_track(ref_path: Path):
     img = np.full((H_PX, W_PX), 240, dtype=np.uint8)
     img[road] = 205
     img[ring] = 35
-    _draw_zebra(img, START[0], START[1], START[2], LANE_W, SCALE)
+    draw_zebra(img, START[0], START[1], START[2], LANE_W, SCALE, H_M)
     # Summary metrics and enclosed off-track holes (islands / infield).
     px_per_m_x = cw / W_M
     area_m2 = float(src_road.sum()) / (px_per_m_x * (ch / H_M))

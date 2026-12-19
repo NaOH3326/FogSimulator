@@ -299,9 +299,11 @@ def test_app_upload_compile_and_compile_log_route(data_dir, shm_root, monkeypatc
             "file": ("app.py", b"print('hello')\n", "text/plain")})
         assert r.status_code == 303
         assert (mgr.workspace_dir(sid) / "app.py").is_file()
+        assert not (mgr.session_dir(sid) / "build.json").exists()
         r = client.post(f"/s/{sid}/compile")
         assert r.status_code == 303
         log = client.get(f"/s/{sid}/logs/compile.log")
         assert log.status_code == 200 and "no build step" in log.text
         page = client.get(f"/s/{sid}")
-        assert "代码上传与编译" in page.text and f"/s/{sid}/upload" in page.text
+        assert f"/s/{sid}/upload" in page.text and f"/s/{sid}/compile" in page.text
+        assert 'id="code-panel"' in page.text and "<summary>" not in page.text

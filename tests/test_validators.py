@@ -146,9 +146,6 @@ def test_vehicle_validator_errors(sample_vehicle):
     v["sensors"]["camera"]["height"] = 2000
     _expect_error(validate_vehicle_data, v, contains="4 MiB")
     v = copy.deepcopy(sample_vehicle)
-    v["osd"] = {"enabled": True, "range_m": 0, "scan_angles": 2000, "color_rgb": [300, 0, 0]}
-    _expect_error(validate_vehicle_data, v, contains="range_m")
-    v = copy.deepcopy(sample_vehicle)
     v["id"] = "wrong"
     _expect_error(validate_vehicle_data, v, name="demo_car", contains="equal vehicle name")
 

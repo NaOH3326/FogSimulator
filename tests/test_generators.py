@@ -8,7 +8,8 @@ import pytest
 
 from portal.generators import (
     build_shape_track, create_vehicle_from_form, create_world_from_image_form,
-    create_world_from_shape_form, normalize_track_image, vehicle_from_form,
+    create_world_from_shape_form, normalize_track_image, update_vehicle_from_form,
+    update_world_from_image_form, vehicle_form_values, vehicle_from_form,
 )
 from portal.validation import ValidationError
 from portal.vehicles import validate_vehicle_data
@@ -160,3 +161,65 @@ def test_vehicle_generator(tmp_path):
         create_vehicle_from_form(data, {"name": "bad", "body_y_m": "0.5"})
     with pytest.raises(ValidationError):
         create_vehicle_from_form(data, {"name": "bad", "steering_limit_rad": "0.2"})
+
+
+def test_vehicle_generator_defaults_match_sample():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    sample = json.loads((root / "samples" / "vehicles" / "demo_car.json").read_text())
+    generated = vehicle_from_form({"name": "demo_car"})
+    assert generated == sample
+
+
+def test_world_and_vehicle_edit_preserves_fields(tmp_path):
+    world_dir = create_world_from_image_form(tmp_path / "worlds", {
+        "name": "editw", "width_m": "6", "height_m": "4",
+        "world_meta": json.dumps({"start": {"x": 1.0, "y": 2.0, "yaw_rad": 0.0}}),
+    }, _png_bytes())
+    world_path = world_dir / "world.json"
+    world = json.loads(world_path.read_text())
+    world["track"]["lane_width_m"] = 0.45
+    world["track"]["finish"] = {"x": 5.0, "y": 2.0, "radius_m": 0.3}
+    world_path.write_text(json.dumps(world))
+    (world_dir / "route.json").write_text("{}")
+    meta = {"start": {"x": 1.0, "y": 2.0, "yaw_rad": 0.0},
+            "obstacles": [], "qr_codes": [],
+            "fog_polygons": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]]}
+    update_world_from_image_form(tmp_path / "worlds", "editw", {
+        "description": "edited", "width_m": "6", "height_m": "4",
+        "background": "stars", "world_meta": json.dumps(meta),
+    })
+    saved = validate_world_dir(world_dir)
+    assert saved["description"] == "edited" and saved["background"] == "stars"
+    assert saved["track"]["fog_polygons"] == meta["fog_polygons"]
+    assert saved["track"]["lane_width_m"] == 0.45
+    assert saved["track"]["finish"] == {"x": 5.0, "y": 2.0, "radius_m": 0.3}
+    assert (world_dir / "route.json").is_file()
+    update_world_from_image_form(tmp_path / "worlds", "editw", {
+        "width_m": "7", "height_m": "4", "world_meta": json.dumps(meta),
+    })
+    assert not (world_dir / "route.json").exists()
+    (world_dir / "route.json").write_text("{}")
+    update_world_from_image_form(tmp_path / "worlds", "editw", {
+        "width_m": "7", "height_m": "4", "world_meta": json.dumps(meta),
+    }, image_bytes=_png_bytes(80, 60, (10, 20, 30)))
+    assert not (world_dir / "route.json").exists()
+    assert cv2.imread(str(world_dir / "track.png")).shape[:2] == (60, 80)
+
+    vdir = tmp_path / "vehicles"
+    dest = create_vehicle_from_form(vdir, {"name": "editcar", "mass_kg": "0.8"})
+    custom = json.loads(dest.read_text())
+    custom["vehicle"]["servo_calibration"] = [[-45, -0.45], [0, 0], [45, 0.45]]
+    custom["sensors"]["imu"]["accel_noise_sigma"] = 0.123
+    dest.write_text(json.dumps(custom))
+    update_vehicle_from_form(vdir, "editcar", {
+        "name": "editcar", "mass_kg": "0.9", "cam_width": "640",
+    })
+    edited = json.loads(dest.read_text())
+    assert edited["vehicle"]["physics"]["mass_kg"] == 0.9
+    assert edited["sensors"]["camera"]["width"] == 640
+    assert edited["sensors"]["imu"]["accel_noise_sigma"] == 0.123
+    assert edited["vehicle"]["servo_calibration"] == custom["vehicle"]["servo_calibration"]
+    assert vehicle_form_values(edited)["mass_kg"] == 0.9
+    with pytest.raises(ValidationError):
+        update_vehicle_from_form(vdir, "missing", {"name": "missing"})

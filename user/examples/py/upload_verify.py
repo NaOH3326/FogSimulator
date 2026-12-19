@@ -1,10 +1,4 @@
-"""Single-file upload verification for FogSim.
-
-Upload this file through a session page (代码上传与编译 -> 上传并覆盖 workspace).
-The server compiles it (no build step), starts the sandboxed program, and appends
-its stdout to the read-only Shell / controller.log. It exercises the py_api
-Unix-socket path, sets a few servo angles, reads IMU samples, then exits.
-"""
+"""Minimal upload verification for FogSim (upload, compile, run)."""
 from __future__ import annotations
 
 import json

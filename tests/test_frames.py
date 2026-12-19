@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from worker import frames, worldgen
+from core import frames
+from worker import worldgen
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,24 +99,3 @@ def test_look_at_matches_camera_axes():
              f[2] * l[0] - f[0] * l[2],
              f[0] * l[1] - f[1] * l[0])
     assert cross == pytest.approx(u, abs=1e-9)
-
-
-def test_camera_projection_center_and_offsets():
-    intr = frames.CameraIntrinsics(640, 480, math.radians(60))
-    pose = (0.0, 0.0, 0.0)
-    mount = (0.0, 0.0, 0.0, 0.0)
-    assert frames.project_camera_point((5.0, 0.0, 0.0), pose, mount, intr) == pytest.approx((320.0, 240.0))
-    u, v, depth = frames.project_camera_point_ex((5.0, 0.5, 0.0), pose, mount, intr)
-    assert depth == pytest.approx(5.0)
-    f = intr.focal_px
-    assert u == pytest.approx(320.0 - (0.5 / 5.0) * f)
-    assert v == pytest.approx(240.0)
-    # Turning left by 90deg: point on 2D +y is straight ahead
-    u2, v2 = frames.project_camera_point((0.0, 5.0, 0.0), (0, 0, math.pi / 2), mount, intr)
-    assert (u2, v2) == pytest.approx((320.0, 240.0))
-    # Behind the camera -> NaN
-    ub, vb = frames.project_camera_point((-1.0, 0.0, 0.0), pose, mount, intr)
-    assert math.isnan(ub) and math.isnan(vb)
-    # Camera pitched up: a point at camera height appears below image center.
-    u3, v3 = frames.project_camera_point((5.0, 0.0, 0.0), pose, (0, 0, 0, 30), intr)
-    assert v3 > 240.0

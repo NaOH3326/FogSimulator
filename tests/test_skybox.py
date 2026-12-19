@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from worker import qr, skybox
+from core import qr, skybox
 
 
 def test_skybox_render_themes():

@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-"""Standalone FogSim lap demo (protocol v2): fast centerline following.
+"""FogSim lap demo: camera centerline following with IMU and PUT_PROC overlay.
 
-Camera JPEG frames (CAM_INIT 640x360) are decoded with OpenCV.  Dark lane
-boundaries are offset inward along their local normal to get accurate
-centerline points, accumulated in a short sliding map using IMU yaw-rate and a
-motor-model speed estimate.  The demo runs a Stanley/curvature controller,
-pushes a PUT_PROC debug overlay for Web Algo View and uses the IMU gyro, so it
-also exercises FogSim v2.1 features (envconfig disturbances, PUT_PROC, IMU,
-Ackermann steering).  Run the session with envconfig `foggy_demo` to test the
-camera fog/noise/blur/IMU disturbances.
-
-Usage:
-  python3 user/examples/py/lap_demo.py [socket_path] [session] [options]
-  --speed MPS            cruise speed (default 2.0)
-  --lateral-accel MPS2   cornering lateral accel limit (default 12.0; braking preview uses it)
-  --max-servo DEG        steering clamp in servo degrees (default 45)
-  --timeout SEC          overall timeout (default 60)
-  --no-proc              disable PUT_PROC debug image push
-  --debug                print per-frame diagnostics
+Usage: python3 user/examples/py/lap_demo.py [socket_path] [session] [options]
 """
 from __future__ import annotations
 
@@ -39,15 +23,12 @@ try:
     if (_repo_root / "user" / "api").is_dir():
         sys.path.insert(0, str(_repo_root))
 except (IndexError, OSError):
-    # Uploaded as a single file (/workspace/lap_demo.py): py_api comes from
-    # the prebuilt SDK on PYTHONPATH (/opt/fogsim/python).
+    # Uploaded as a single file: py_api comes from /opt/fogsim/python.
     pass
 from user.api import py_api  # noqa: E402
 
 LANE_WIDTH_M = 0.45
-# C1 car model: body 200 x 180 x 80 mm, wheels 64 mm dia x 27 mm wide,
-# servo mapping estimated as +/-45 deg -> +/-0.45 rad center wheel angle
-# (Ackermann inner wheel reaches ~0.59 rad, within steering_limit_rad=0.60).
+# C1 car geometry and servo mapping (+/-45 deg -> +/-0.45 rad).
 CAM_MOUNT_X = 0.085
 CAM_MOUNT_Z = 0.20
 CAM_MOUNT_PITCH_DEG = -5.0      # vehicle convention: positive = pitch up

@@ -1,7 +1,4 @@
-// FogSim shared state buffer ABI (single source of truth for C++ side).
-// Mirror: worker/state.py (test_buffer_abi.py checks parity).
-// Layout: tmpfs /dev/shm/fogsim/<sid>/state.bin; little-endian x86_64;
-// odd/even seqlock version guards; double-buffered frame slots.
+// FogSim shared state buffer ABI; Python mirror is core/state.py.
 #pragma once
 
 #include <atomic>
@@ -136,12 +133,14 @@ constexpr size_t Q_REQ_W = 16;
 constexpr size_t Q_REQ_H = 18;
 constexpr size_t Q_REQ_MODE = 20;
 constexpr size_t Q_REQ_QUALITY = 21;
+constexpr size_t Q_REQ_FPS = 22;
 constexpr size_t Q_APP_VER = 24;
 constexpr size_t Q_APP_SEQ = 32;
 constexpr size_t Q_APP_W = 40;
 constexpr size_t Q_APP_H = 42;
 constexpr size_t Q_APP_MODE = 44;
 constexpr size_t Q_APP_QUALITY = 45;
+constexpr size_t Q_APP_FPS = 46;
 
 constexpr uint32_t kSimRunning = 0;
 constexpr uint32_t kSimPaused = 1;
@@ -291,11 +290,13 @@ class StateBuffer {
     uint16_t height = 0;
     uint8_t mode = 0;
     uint8_t quality = 80;
+    uint16_t fps = 0;
     uint64_t applied_seq = 0;
     uint16_t applied_width = 0;
     uint16_t applied_height = 0;
     uint8_t applied_mode = 0;
     uint8_t applied_quality = 80;
+    uint16_t applied_fps = 0;
   };
 
   StateBuffer() = default;
@@ -351,9 +352,11 @@ class StateBuffer {
   void write_cam(const CamState& state) const;
   CamConfig read_cam_config() const;
   uint64_t write_cam_config_request(uint16_t width, uint16_t height,
-                                    uint8_t mode, uint8_t quality) const;
+                                    uint8_t mode, uint8_t quality,
+                                    uint16_t fps = 0) const;
   void write_cam_config_applied(uint64_t seq, uint16_t width, uint16_t height,
-                                uint8_t mode, uint8_t quality) const;
+                                uint8_t mode, uint8_t quality,
+                                uint16_t fps = 0) const;
   ImuSample read_imu(int max_retries = 200) const;
   void write_imu(uint64_t epoch, uint32_t valid, const float accel[3],
                  const float gyro[3], uint64_t ts_ns) const;
@@ -677,8 +680,8 @@ inline StateBuffer StateBuffer::create(const std::string& path, uint32_t raw_w,
     dn_h = static_cast<uint16_t>(dn_h - (dn_h & 1u));
     if (dn_h == 0) dn_h = 2;
   }
-  b.write_cam_config_request(dn_w, dn_h, 0, 80);
-  b.write_cam_config_applied(0, dn_w, dn_h, 0, 80);
+  b.write_cam_config_request(dn_w, dn_h, 0, 80, 0);
+  b.write_cam_config_applied(0, dn_w, dn_h, 0, 80, 0);
   float zero[3] = {0, 0, 0};
   b.write_imu(0, 0, zero, zero, 0);
   return b;
@@ -718,7 +721,8 @@ inline void StateBuffer::write_input(float servo_deg, float left_mps, float righ
 }
 
 inline uint64_t StateBuffer::write_cam_config_request(uint16_t width, uint16_t height,
-                                                      uint8_t mode, uint8_t quality) const {
+                                                      uint8_t mode, uint8_t quality,
+                                                      uint16_t fps) const {
   uint64_t seq = load_u64(kCamCfgOff + Q_REQ_SEQ) + 1;
   uint64_t v = load_u64(kCamCfgOff + Q_REQ_VER);
   if (v & 1) v += 1;
@@ -728,13 +732,14 @@ inline uint64_t StateBuffer::write_cam_config_request(uint16_t width, uint16_t h
   store_u16(kCamCfgOff + Q_REQ_H, height);
   store_u8(kCamCfgOff + Q_REQ_MODE, mode);
   store_u8(kCamCfgOff + Q_REQ_QUALITY, quality);
+  store_u16(kCamCfgOff + Q_REQ_FPS, fps);
   store_u64(kCamCfgOff + Q_REQ_VER, v + 2);
   return seq;
 }
 
 inline void StateBuffer::write_cam_config_applied(uint64_t seq, uint16_t width,
                                                   uint16_t height, uint8_t mode,
-                                                  uint8_t quality) const {
+                                                  uint8_t quality, uint16_t fps) const {
   uint64_t v = load_u64(kCamCfgOff + Q_APP_VER);
   if (v & 1) v += 1;
   store_u64(kCamCfgOff + Q_APP_VER, v + 1);
@@ -743,6 +748,7 @@ inline void StateBuffer::write_cam_config_applied(uint64_t seq, uint16_t width,
   store_u16(kCamCfgOff + Q_APP_H, height);
   store_u8(kCamCfgOff + Q_APP_MODE, mode);
   store_u8(kCamCfgOff + Q_APP_QUALITY, quality);
+  store_u16(kCamCfgOff + Q_APP_FPS, fps);
   store_u64(kCamCfgOff + Q_APP_VER, v + 2);
 }
 
@@ -756,6 +762,7 @@ inline StateBuffer::CamConfig StateBuffer::read_cam_config() const {
     cfg.height = load_u16(kCamCfgOff + Q_REQ_H);
     cfg.mode = load_u8(kCamCfgOff + Q_REQ_MODE);
     cfg.quality = load_u8(kCamCfgOff + Q_REQ_QUALITY);
+    cfg.fps = load_u16(kCamCfgOff + Q_REQ_FPS);
     uint64_t v2 = load_u64(kCamCfgOff + Q_REQ_VER);
     if (v1 == v2 && !(v2 & 1)) break;
   }
@@ -767,6 +774,7 @@ inline StateBuffer::CamConfig StateBuffer::read_cam_config() const {
     cfg.applied_height = load_u16(kCamCfgOff + Q_APP_H);
     cfg.applied_mode = load_u8(kCamCfgOff + Q_APP_MODE);
     cfg.applied_quality = load_u8(kCamCfgOff + Q_APP_QUALITY);
+    cfg.applied_fps = load_u16(kCamCfgOff + Q_APP_FPS);
     uint64_t v2 = load_u64(kCamCfgOff + Q_APP_VER);
     if (v1 == v2 && !(v2 & 1)) break;
   }

@@ -1,6 +1,4 @@
-// car_bridge: passive Webots Robot controller (zero network I/O).
-// Samples sensors -> state.bin; reads input slot + reset_epoch -> actuator
-// models -> motor joints. Never writes input slots.
+// car_bridge: sensors -> state.bin; input slot/reset_epoch -> actuators.
 #include <webots/accelerometer.h>
 #include <webots/camera.h>
 #include <webots/gps.h>
@@ -32,17 +30,6 @@ namespace {
 volatile std::sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }
 
-std::string scene_path_from_args(int argc, char** argv) {
-  if (argc > 1 && argv[1] && argv[1][0]) {
-    std::string dir(argv[1]);
-    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-    return dir + "/scene.txt";
-  }
-  const char* env = std::getenv("FOGSIM_SCENE");
-  if (env && env[0]) return std::string(env);
-  return "scene.txt";
-}
-
 bool sane_input(float v) { return std::isfinite(v); }
 
 }  // namespace
@@ -53,7 +40,7 @@ int main(int argc, char** argv) {
 
   fogsim::SceneConfig scene;
   try {
-    scene = fogsim::parse_scene(scene_path_from_args(argc, argv));
+    scene = fogsim::parse_scene(fogsim::scene_path_from_args(argc, argv));
   } catch (const std::exception& e) {
     std::fprintf(stderr, "[car_bridge] scene parse error: %s\n", e.what());
     return 1;
@@ -124,7 +111,7 @@ int main(int argc, char** argv) {
   motor.max_speed_mps = scene.motor_max_speed_mps;
   motor.wheel_radius_m = scene.wheel_radius_m;
 
-  // Fixed seed; reset does NOT reseed (DESIGN §6.4).
+  // Fixed seed; reset does NOT reseed.
   std::mt19937 rng(static_cast<uint32_t>(scene.imu_seed));
   std::normal_distribution<double> gauss(0.0, 1.0);
   // envconfig IMU disturbances use an independent generator / drift state.
@@ -196,10 +183,7 @@ int main(int argc, char** argv) {
     if (!sane_input(in.left_mps)) in.left_mps = 0.0f;
     if (!sane_input(in.right_mps)) in.right_mps = 0.0f;
 
-    // Digital servo: latch the new set-point at its refresh rate (50 Hz by
-    // default) and move linearly at max_rate between updates.  Steering load
-    // (tyre scrub growing with steer angle and ground speed) reduces the
-    // available slew rate, so a loaded servo lags more than the no-load spec.
+    // Digital servo latch with load-dependent slew rate.
     {
       const double lim = std::max(0.05, scene.steering_limit_rad);
       const double target_rad = std::fabs(
@@ -221,9 +205,7 @@ int main(int argc, char** argv) {
     motor.step(in.left_mps, in.right_mps, dt);
     const double omega_l = fogsim::frames::drive_omega(motor.left_mps, scene.wheel_radius_m);
     const double omega_r = fogsim::frames::drive_omega(motor.right_mps, scene.wheel_radius_m);
-    // Ackermann front wheels follow a wider radius than the rear axle: their
-    // rolling speed is rear speed / cos(steer_angle).  Matching this avoids
-    // tyre scrub/binding when grip is high.
+    // Ackermann front wheel speed compensation.
     const double cos_l = std::cos(steer.left);
     const double cos_r = std::cos(steer.right);
     const double front_l = std::abs(cos_l) > 0.2 ? motor.left_mps / cos_l : motor.left_mps;
@@ -283,8 +265,7 @@ int main(int argc, char** argv) {
     }
     sample_ctr = (sample_ctr + 1) % sample_steps;
 
-    // IMU: convert raw sensor values to contract frame FIRST, then add
-    // Gaussian noise and contract-frame bias (DESIGN §5.3/§6.4).
+    // IMU: raw -> contract frame, then vehicle noise and bias.
     const double* gv = wb_gyro_get_values(gyro);
     const double* av = wb_accelerometer_get_values(accel);
     if (gv && av) {
@@ -301,8 +282,7 @@ int main(int argc, char** argv) {
           g_raw.x + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[3],
           g_raw.y + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[4],
           g_raw.z + scene.gyro_noise_sigma * gauss(rng) + scene.imu_bias[5]};
-      // envconfig layer: bias random walk, scale error, extra white noise,
-      // optional sample dropout (skip publishing this sample).
+      // envconfig disturbances and optional dropout.
       const double sqrt_dt = std::sqrt(dt);
       for (int i = 0; i < 6; ++i) {
         if (scene.env_bias_walk[i] > 0.0) {

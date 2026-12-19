@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FogSim · Worlds</title>
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
+  <script src="{{ static_url('canvas-common.js') }}" defer></script>
   <script src="{{ static_url('worldgen.js') }}" defer></script>
   <script src="{{ static_url('routegen.js') }}" defer></script>
 </head>
@@ -39,6 +40,12 @@
         </form>
       </td>
       <td>
+        {% if w.valid %}
+        <form method="get" action="/worlds" class="inline">
+          <input type="hidden" name="edit" value="{{ w.name }}">
+          <button type="submit" class="small">编辑</button>
+        </form>
+        {% endif %}
         <form method="post" action="/worlds/{{ w.name }}/delete" class="inline"
               onsubmit="return confirm('删除 World {{ w.name }}?')">
           <button class="danger small">删除</button>
@@ -49,26 +56,27 @@
   </table>
 
   <details class="collapsible" id="wg-panel" {% if open_gen %}open{% endif %}>
-    <summary>生成 World</summary>
+    <summary>{% if edit_world %}编辑 World: {{ edit_world.id }}{% else %}生成 World{% endif %}</summary>
     <div class="details-body">
       <div class="form-section-title">图像底图（可视化放置起点 / 障碍 / 行人 / 雾区 / 二维码）</div>
-      <form id="wg-form" method="post" action="/worlds/generate" enctype="multipart/form-data">
+      <form id="wg-form" method="post" action="{% if edit_world %}/worlds/{{ edit_world.id }}/edit{% else %}/worlds/generate{% endif %}" enctype="multipart/form-data">
         <input type="hidden" name="mode" value="image">
         <input type="hidden" name="world_meta" id="wg-meta" value="">
         <div class="form-grid">
-          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
-          <label>描述 <input name="description"></label>
-          <label>底图图片 <input type="file" id="wg-image-input" name="track_image" accept="image/*" required></label>
-          <label>现实宽度 width_m <input id="wg-width" name="width_m" type="number" step="any" min="0.05" value="6.0" required></label>
-          <label>现实高度 height_m <input id="wg-height" name="height_m" type="number" step="any" min="0.05" value="4.0" required></label>
+          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" value="{% if edit_world %}{{ edit_world.id }}{% endif %}" {% if edit_world %}readonly{% endif %}></label>
+          <label>描述 <input name="description" value="{% if edit_world %}{{ edit_world.description or '' }}{% endif %}"></label>
+          <label>底图图片{% if edit_world %}（可不选）{% endif %} <input type="file" id="wg-image-input" name="track_image" accept="image/*" {% if not edit_world %}required{% endif %}></label>
+          <label>现实宽度 width_m <input id="wg-width" name="width_m" type="number" step="any" min="0.05" value="{{ edit_world.track.width_m if edit_world else 6.0 }}" required></label>
+          <label>现实高度 height_m <input id="wg-height" name="height_m" type="number" step="any" min="0.05" value="{{ edit_world.track.height_m if edit_world else 4.0 }}" required></label>
           <label>背景
+            {% set wbg = edit_world.background if edit_world else 'default' %}
             <select name="background">
-              <option value="default">default</option>
-              <option value="stars">stars</option>
-              <option value="solar_system">solar_system</option>
+              <option value="default" {% if wbg == 'default' %}selected{% endif %}>default</option>
+              <option value="stars" {% if wbg == 'stars' %}selected{% endif %}>stars</option>
+              <option value="solar_system" {% if wbg == 'solar_system' %}selected{% endif %}>solar_system</option>
             </select>
           </label>
-          <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
+          {% if not edit_world %}<label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>{% endif %}
         </div>
         <div class="wg-hint" id="wg-size-hint"></div>
         <div class="wg-editor">
@@ -89,10 +97,14 @@
           </div>
           <div class="wg-panel" id="wg-panel-list"></div>
         </div>
-        <div class="form-actions"><button type="submit">生成 World</button></div>
+        <div class="form-actions">
+          <button type="submit">{% if edit_world %}保存 World{% else %}生成 World{% endif %}</button>
+          {% if edit_world %}<button type="button" class="small" onclick="location.href='/worlds?new=1'">取消编辑</button>{% endif %}
+        </div>
       </form>
     </div>
   </details>
+  {% if edit_world %}<script id="wg-edit-data" type="application/json">{{ edit_world | tojson }}</script>{% endif %}
 
   <details class="collapsible" id="wg-shape-panel">
     <summary>快速形状生成（无底图）</summary>
@@ -129,7 +141,6 @@
     <summary>生成路线</summary>
     <div class="details-body">
       {% if route_focus %}<p class="notice">已为 {{ route_focus }} 生成路线。</p>{% endif %}
-      <div class="wg-hint">选择 World 后在赛道上依次点击路径点，系统会沿赛道自动连接并闭合为一条路线；至少需要 2 个路径点，静态障碍会自动绕开。结果保存为该 World 目录下的 route.json。</div>
       <form id="rg-form" method="post" action="/worlds/{{ route_focus or (worlds[0].name if worlds else '') }}/route">
         <div class="form-grid">
           <label>World

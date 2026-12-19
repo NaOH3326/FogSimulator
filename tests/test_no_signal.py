@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from portal.app import create_app
 from tests.util import SpawnRecorder, make_state_buffer, wait_for
-from worker.state import StateBuffer
+from core.state import StateBuffer
 
 HEADER = struct.Struct("<BBBBI")
 FB_HEADER = struct.Struct("<IHHBBBBQI")
@@ -63,7 +63,7 @@ def test_algo_view_no_signal_timeout_and_recovery(data_dir, shm_root, monkeypatc
         row = mgr.get_by_sid(sid)
         buf = make_state_buffer(mgr, sid, 128, 72, free_w=8, free_h=6)
         buf.close()
-        assert mgr._update_status(sid, "running", ("starting",))
+        assert mgr.update_status(sid, "running", ("starting",))
         sock_path = mgr.api_socket_path(sid)
         assert wait_for(lambda: os.path.exists(sock_path), 3.0)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -101,5 +101,5 @@ def test_algo_view_no_signal_timeout_and_recovery(data_dir, shm_root, monkeypatc
         st = client.get(f"/s/{sid}/user/state").json()
         assert st["has_signal"] is False
 
-        mgr._update_status(sid, "failed", ("running",), message="done")
+        mgr.update_status(sid, "failed", ("running",), message="done")
         mgr._active_procs.pop(sid, None)

@@ -1,5 +1,4 @@
-// Open-loop "API characteristic" actuator models (DESIGN §6.2/§6.3).
-// No PID / speed feedback loop: users close the loop in their algorithm.
+// Open-loop actuator models.
 #pragma once
 
 #include <algorithm>

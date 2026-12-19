@@ -14,7 +14,7 @@ from tests.util import (
     insert_session, make_state_buffer, start_gateway_thread, wait_for,
 )
 from user.api import py_api
-from worker.state import FMT_JPEG, FrameMeta, StateBuffer
+from core.state import FMT_JPEG, FrameMeta, StateBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 

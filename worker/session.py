@@ -8,7 +8,6 @@ Never listens on ports / never pushes streams. Logs go to stdout/stderr
 from __future__ import annotations
 
 import json
-import math
 import os
 import select
 import shutil
@@ -20,12 +19,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import frames, worldgen
-from .envconfig import ideal_envconfig
-from .postproc import PostProcessor
-from .state import (
-    CamState, StateBuffer, DEFAULT_FREE_H, DEFAULT_FREE_W, SIM_RUNNING,
+from core import frames
+from core.envconfig import ideal_envconfig
+from core.state import (
+    StateBuffer, DEFAULT_FREE_H, DEFAULT_FREE_W, initial_cam_state,
 )
+from . import worldgen
+from .postproc import PostProcessor
 
 LOG_PREFIX = "[worker]"
 
@@ -41,18 +41,6 @@ def default_shm_root() -> str:
 
 def state_path_for(sid: str) -> str:
     return os.path.join(default_shm_root(), sid, "state.bin")
-
-
-def initial_cam_state(world: dict) -> CamState:
-    track = world.get("track", {})
-    W = float(track.get("width_m", 6.0))
-    H = float(track.get("height_m", 4.0))
-    hfov = math.radians(60.0)
-    vfov = 2 * math.atan(math.tan(hfov / 2) * DEFAULT_FREE_H / DEFAULT_FREE_W)
-    dist = max((W / 2) / math.tan(hfov / 2), (H / 2) / math.tan(vfov / 2)) * 1.15
-    return CamState(seq=0, target_x=W / 2.0, target_y=H / 2.0, target_z=0.0,
-                    distance=dist, azimuth=math.radians(45.0),
-                    elevation=math.radians(35.0))
 
 
 def _start_xvfb(log_file, stop_check) -> tuple[subprocess.Popen, str]:
@@ -250,7 +238,6 @@ class WorkerSession:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
-        data.pop("token", None)
         data.update({
             "sid": self.sid,
             "api_sock": os.path.join(os.path.dirname(self.state_path), "api.sock"),
@@ -371,7 +358,6 @@ class WorkerSession:
             return 1
 
         log("running")
-        exit_code = 0
         last_heartbeat = 0.0
         try:
             hardware_start_timeout = float(
@@ -380,6 +366,18 @@ class WorkerSession:
             hardware_start_timeout = 5.0
         hardware_start_timeout = max(1.0, hardware_start_timeout)
         hardware_frame_seen = False
+
+        def switch_to_software(note: str) -> None:
+            nonlocal webots_started_at, runtime_fallback
+            _stop_process_group(self.webots, term_wait=1.0, force_group=True)
+            self.renderer = "software"
+            self.renderer_prefix = []
+            self.renderer_note = note
+            self.write_session_json()
+            self.webots = launch_webots("software", [])
+            webots_started_at = time.monotonic()
+            runtime_fallback = True
+
         while True:
             now = time.time()
             if now - last_heartbeat >= 0.1:
@@ -402,15 +400,7 @@ class WorkerSession:
                         >= hardware_start_timeout):
                     log(f"hardware webots produced no frames in "
                         f"{hardware_start_timeout:g}s; falling back to software renderer")
-                    _stop_process_group(self.webots, term_wait=1.0,
-                                        force_group=True)
-                    self.renderer = "software"
-                    self.renderer_prefix = []
-                    self.renderer_note = "runtime fallback after hardware startup stall"
-                    self.write_session_json()
-                    self.webots = launch_webots("software", [])
-                    webots_started_at = time.monotonic()
-                    runtime_fallback = True
+                    switch_to_software("runtime fallback after hardware startup stall")
                     continue
             rc = self.webots.poll()
             if rc is not None:
@@ -421,15 +411,7 @@ class WorkerSession:
                         and time.monotonic() - webots_started_at < 8.0):
                     log(f"hardware webots exited early rc={rc}; "
                         "falling back to software renderer")
-                    _stop_process_group(self.webots, term_wait=1.0,
-                                        force_group=True)
-                    self.renderer = "software"
-                    self.renderer_prefix = []
-                    self.renderer_note = "runtime fallback after hardware failure"
-                    self.write_session_json()
-                    self.webots = launch_webots("software", [])
-                    webots_started_at = time.monotonic()
-                    runtime_fallback = True
+                    switch_to_software("runtime fallback after hardware failure")
                     continue
                 log(f"webots exited unexpectedly rc={rc}")
                 self.cleanup_children()
@@ -443,7 +425,7 @@ class WorkerSession:
         self.buf.set_ready(worker=False)
         self.cleanup_children()
         log("stopped")
-        return exit_code
+        return 0
 
 
 def main(argv=None) -> int:

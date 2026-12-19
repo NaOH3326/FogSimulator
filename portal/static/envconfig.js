@@ -73,13 +73,13 @@
     }
   }
 
-  function fillConfig(cfg, includeMeta = true) {
+  function fillConfig(cfg, includeMeta = true, editing = false) {
     if (!cfg) return;
     if (includeMeta) {
       if (nameEl && cfg.id != null) nameEl.value = cfg.id;
       if (descEl && cfg.description != null) descEl.value = cfg.description;
       if (seedEl && cfg.seed != null) seedEl.value = cfg.seed;
-      if (overwriteEl) overwriteEl.checked = false;
+      if (overwriteEl) overwriteEl.checked = editing;
     }
     for (const g of schema) {
       const sec = cfg[g.section] || {};
@@ -147,7 +147,7 @@
     const name = presetSel.value;
     if (name && presets[name]) {
       openBuilder();
-      fillConfig(presets[name]);
+      fillConfig(presets[name], true, true);
     }
   }
   if (loadBtn) loadBtn.addEventListener("click", loadSelectedPreset);
@@ -157,14 +157,14 @@
       const name = btn.dataset.name;
       if (presets[name]) {
         openBuilder();
-        fillConfig(presets[name]);
+        fillConfig(presets[name], true, true);
         if (presetSel) presetSel.value = name;
         form.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
   });
   const resetBtn = document.getElementById("ec-reset");
-  if (resetBtn) resetBtn.addEventListener("click", () => fillConfig(idealConfig()));
+  if (resetBtn) resetBtn.addEventListener("click", () => fillConfig(idealConfig(), true, false));
   const saveBtn = form.querySelector('button[type="submit"]');
   if (saveBtn) saveBtn.addEventListener("click", updatePreview);
   updatePreview();

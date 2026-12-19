@@ -7,84 +7,45 @@ storage rules stay in one place.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
+import os
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
 
-from worker.routegen import (
+from core.defaults import (
+    DEFAULT_CAMERA, DEFAULT_IMU, DEFAULT_MOTOR, DEFAULT_PHYSICS,
+    DEFAULT_SERVO, DEFAULT_SERVO_CALIBRATION, DEFAULT_VEHICLE_GEOM,
+)
+from core.routegen import (
     RouteError, plan_route, render_route_header, render_route_preview,
 )
-from worker.skybox import SKYBOX_THEMES
+from core.skybox import SKYBOX_THEMES
+from core.trackdraw import draw_zebra
 
-from .validation import ValidationError, valid_name
-from .vehicles import upload_vehicle, validate_vehicle_data
+from .formutil import form_bool, form_int, form_num, form_str
+from .validation import NAME_HINT, ValidationError, valid_name
+from .vehicles import upload_vehicle, validate_vehicle_data, validate_vehicle_file
 from .worlds import (
     MAX_FIELD_M, MAX_TRACK_DIM, MAX_UPLOAD_BYTES, load_world_route,
-    save_world_route, upload_world, validate_world_dir,
+    save_world_route, upload_world, validate_world_data, validate_world_dir,
 )
 
 WORLD_SHAPES = ("oval", "stadium")
 
 
-def _form_str(form: Any, key: str, default: str = "") -> str:
-    v = form.get(key, default)
-    return default if v is None else str(v)
-
-
-def _form_bool(form: Any, key: str) -> bool:
-    return _form_str(form, key).strip().lower() in ("1", "true", "on", "yes")
-
-
-def _form_num(form: Any, key: str, default: float, label: str,
-              minimum: Optional[float] = None,
-              maximum: Optional[float] = None) -> float:
-    raw = _form_str(form, key).strip()
-    if raw == "":
-        value = float(default)
-    else:
-        try:
-            value = float(raw)
-        except Exception:
-            raise ValidationError([f"{label} must be a number"])
-    if not math.isfinite(value):
-        raise ValidationError([f"{label} must be finite"])
-    if minimum is not None and value < minimum:
-        raise ValidationError([f"{label} must be >= {minimum}"])
-    if maximum is not None and value > maximum:
-        raise ValidationError([f"{label} must be <= {maximum}"])
-    return value
-
-
-def _form_int(form: Any, key: str, default: int, label: str,
-              minimum: Optional[int] = None,
-              maximum: Optional[int] = None) -> int:
-    raw = _form_str(form, key).strip()
-    if raw == "":
-        value = int(default)
-    else:
-        try:
-            value = int(raw)
-        except Exception:
-            raise ValidationError([f"{label} must be an integer"])
-    if minimum is not None and value < minimum:
-        raise ValidationError([f"{label} must be >= {minimum}"])
-    if maximum is not None and value > maximum:
-        raise ValidationError([f"{label} must be <= {maximum}"])
-    return value
-
-
 def _background_from_form(form: Any) -> str:
-    bg = _form_str(form, "background", "default").strip() or "default"
+    bg = form_str(form, "background", "default").strip() or "default"
     if bg not in SKYBOX_THEMES:
         raise ValidationError([f"background must be one of {list(SKYBOX_THEMES)}"])
     return bg
 
 
-# -- shape based world generator ---------------------------------------------
 
 def _shape_centerline(shape: str, width_m: float, height_m: float,
                       lane_w: float):
@@ -125,28 +86,6 @@ def _shape_centerline(shape: str, width_m: float, height_m: float,
     return pts, (cx, cy - r, 0.0)
 
 
-def _draw_zebra(img: np.ndarray, x: float, y: float, heading: float,
-                lane_w: float, scale: float, height_m: float) -> None:
-    t = np.array([math.cos(heading), math.sin(heading)])
-    nrm = np.array([-t[1], t[0]])
-    p = np.array([x, y])
-    band_len = min(0.28, lane_w * 0.8)
-    nx, rows = 9, 2
-    for row in range(rows):
-        for j in range(nx):
-            if (j + row) % 2 == 0:
-                continue
-            a = -lane_w / 2.0 + lane_w * j / nx
-            b = -lane_w / 2.0 + lane_w * (j + 1) / nx
-            s0 = -band_len / 2.0 + band_len * row / rows
-            s1 = s0 + band_len / rows
-            quad = []
-            for s, q in ((s0, a), (s1, a), (s1, b), (s0, b)):
-                v = p + t * s + nrm * q
-                quad.append([v[0] * scale, (height_m - v[1]) * scale])
-            cv2.fillConvexPoly(img, np.round(np.array(quad)).astype(np.int32), 25)
-
-
 def build_shape_track(shape: str, width_m: float, height_m: float,
                       lane_w: float):
     """Return (grayscale track image, start dict)."""
@@ -167,27 +106,27 @@ def build_shape_track(shape: str, width_m: float, height_m: float,
     img = np.full((h_px, w_px), 240, dtype=np.uint8)
     img[road_bool] = 205
     img[ring] = 35
-    _draw_zebra(img, sx, sy, syaw, lane_w, scale, height_m)
+    draw_zebra(img, sx, sy, syaw, lane_w, scale, height_m)
     start = {"x": round(sx, 6), "y": round(sy, 6), "yaw_rad": 0.0}
     return img, start
 
 
 def create_world_from_shape_form(data_dir: Path, form: Any) -> Path:
-    name = _form_str(form, "name").strip()
+    name = form_str(form, "name").strip()
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
-    description = _form_str(form, "description").strip()
-    width_m = _form_num(form, "width_m", 6.0, "width_m", minimum=0.5,
+        raise ValidationError([NAME_HINT])
+    description = form_str(form, "description").strip()
+    width_m = form_num(form, "width_m", 6.0, "width_m", minimum=0.5,
                         maximum=MAX_FIELD_M)
-    height_m = _form_num(form, "height_m", 4.0, "height_m", minimum=0.5,
+    height_m = form_num(form, "height_m", 4.0, "height_m", minimum=0.5,
                          maximum=MAX_FIELD_M)
-    shape = _form_str(form, "shape", "stadium").strip() or "stadium"
+    shape = form_str(form, "shape", "stadium").strip() or "stadium"
     if shape not in WORLD_SHAPES:
         raise ValidationError([f"shape must be one of {list(WORLD_SHAPES)}"])
-    lane_w = _form_num(form, "lane_width_m", 0.45, "lane_width_m",
+    lane_w = form_num(form, "lane_width_m", 0.45, "lane_width_m",
                        minimum=0.1, maximum=2.0)
     background = _background_from_form(form)
-    overwrite = _form_bool(form, "overwrite")
+    overwrite = form_bool(form, "overwrite")
     img, start = build_shape_track(shape, width_m, height_m, lane_w)
     ok, enc = cv2.imencode(".png", img)
     if not ok:
@@ -211,7 +150,6 @@ def create_world_from_shape_form(data_dir: Path, form: Any) -> Path:
                         enc.tobytes(), overwrite=overwrite)
 
 
-# -- image based world generator ---------------------------------------------
 
 def normalize_track_image(image_bytes: bytes) -> bytes:
     """Decode an uploaded map image and return a validated PNG (<= 4096 px)."""
@@ -249,19 +187,15 @@ def normalize_track_image(image_bytes: bytes) -> bytes:
     return enc.tobytes()
 
 
-def create_world_from_image_form(data_dir: Path, form: Any,
-                                 image_bytes: bytes) -> Path:
-    name = _form_str(form, "name").strip()
-    if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
-    description = _form_str(form, "description").strip()
-    width_m = _form_num(form, "width_m", 6.0, "width_m", minimum=0.05,
+def _image_world_from_form(name: str, form: Any,
+                           base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    description = form_str(form, "description").strip()
+    width_m = form_num(form, "width_m", 6.0, "width_m", minimum=0.05,
                         maximum=MAX_FIELD_M)
-    height_m = _form_num(form, "height_m", 4.0, "height_m", minimum=0.05,
+    height_m = form_num(form, "height_m", 4.0, "height_m", minimum=0.05,
                          maximum=MAX_FIELD_M)
     background = _background_from_form(form)
-    overwrite = _form_bool(form, "overwrite")
-    raw_meta = _form_str(form, "world_meta", "{}").strip() or "{}"
+    raw_meta = form_str(form, "world_meta", "{}").strip() or "{}"
     try:
         meta = json.loads(raw_meta)
     except Exception:
@@ -276,42 +210,165 @@ def create_world_from_image_form(data_dir: Path, form: Any,
     obstacles = meta.get("obstacles", [])
     fog_polygons = meta.get("fog_polygons", [])
     qr_codes = meta.get("qr_codes", [])
-    track: Dict[str, Any] = {
-        "image": "track.png",
-        "width_m": round(width_m, 6),
-        "height_m": round(height_m, 6),
-        "start": start,
-        "fog_polygons": fog_polygons,
-    }
-    world = {
-        "schema_version": 1, "id": name, "description": description,
-        "background": background, "track": track,
-        "obstacles": obstacles, "qr_codes": qr_codes,
-    }
+    if base is None:
+        track: Dict[str, Any] = {
+            "image": "track.png",
+            "width_m": round(width_m, 6),
+            "height_m": round(height_m, 6),
+            "start": start,
+            "fog_polygons": fog_polygons,
+        }
+        world = {
+            "schema_version": 1, "id": name, "description": description,
+            "background": background, "track": track,
+            "obstacles": obstacles, "qr_codes": qr_codes,
+        }
+    else:
+        world = copy.deepcopy(base)
+        world["id"] = name
+        world["description"] = description
+        world["background"] = background
+        track = dict(base.get("track") or {})
+        track.update({
+            "image": "track.png",
+            "width_m": round(width_m, 6),
+            "height_m": round(height_m, 6),
+            "start": start,
+            "fog_polygons": fog_polygons,
+        })
+        world["track"] = track
+        world["obstacles"] = obstacles
+        world["qr_codes"] = qr_codes
+    validate_world_data(world, name=name)
+    return world
+
+
+def create_world_from_image_form(data_dir: Path, form: Any,
+                                 image_bytes: bytes) -> Path:
+    name = form_str(form, "name").strip()
+    if not valid_name(name):
+        raise ValidationError([NAME_HINT])
+    overwrite = form_bool(form, "overwrite")
+    world = _image_world_from_form(name, form)
     png_bytes = normalize_track_image(image_bytes)
     return upload_world(data_dir, name,
                         json.dumps(world, ensure_ascii=False).encode("utf-8"),
                         png_bytes, overwrite=overwrite)
 
 
-# -- vehicle generator --------------------------------------------------------
+def update_world_from_image_form(data_dir: Path, name: str, form: Any,
+                                 image_bytes: Optional[bytes] = None) -> Path:
+    if not valid_name(name):
+        raise ValidationError([NAME_HINT])
+    world_dir = Path(data_dir) / name
+    if not world_dir.is_dir():
+        raise ValidationError([f"world '{name}' not found"])
+    try:
+        base = json.loads((world_dir / "world.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValidationError([f"world.json is not valid JSON: {exc}"])
+    if not isinstance(base, dict):
+        raise ValidationError(["world.json must be a JSON object"])
+    world = _image_world_from_form(name, form, base=base)
+    payload = json.dumps(world, ensure_ascii=False, indent=2).encode("utf-8")
+    if image_bytes is not None:
+        return upload_world(data_dir, name, payload,
+                            normalize_track_image(image_bytes), overwrite=True)
+    validate_world_data(world, name=name, directory=world_dir)
+    old_track = base.get("track") if isinstance(base.get("track"), dict) else {}
+    tmp = world_dir / f".world.tmp-{uuid.uuid4().hex[:8]}"
+    tmp.write_bytes(payload)
+    try:
+        os.replace(tmp, world_dir / "world.json")
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    if (old_track.get("width_m") != world["track"]["width_m"]
+            or old_track.get("height_m") != world["track"]["height_m"]):
+        try:
+            (world_dir / "route.json").unlink()
+        except FileNotFoundError:
+            pass
+    return world_dir
+
+
 
 VEHICLE_DEFAULTS: Dict[str, Any] = {
-    "wheelbase_m": 0.132, "track_width_m": 0.153, "wheel_radius_m": 0.032,
-    "wheel_width_m": 0.027, "wheel_mass_kg": 0.03,
-    "mass_kg": 0.65, "body_x_m": 0.160, "body_y_m": 0.120, "body_z_m": 0.060,
-    "ground_clearance_m": 0.020, "tire_friction": 10.0,
-    "steering_limit_rad": 0.60, "self_collision": False,
-    "servo_max_rate_deg_s": 300.0, "servo_load_rate_drop": 0.35,
-    "motor_tau_s": 0.08, "motor_max_accel_mps2": 3.0, "motor_max_speed_mps": 3.0,
-    "cam_width": 1280, "cam_height": 720, "cam_fps": 50, "cam_fov_deg": 120.0,
-    "cam_mount_x_m": 0.085, "cam_mount_y_m": 0.0, "cam_mount_z_m": 0.20,
-    "cam_mount_pitch_deg": -5.0,
+    "wheelbase_m": DEFAULT_VEHICLE_GEOM["wheelbase_m"],
+    "track_width_m": DEFAULT_VEHICLE_GEOM["track_width_m"],
+    "wheel_radius_m": DEFAULT_VEHICLE_GEOM["wheel_radius_m"],
+    "wheel_width_m": DEFAULT_VEHICLE_GEOM["wheel_width_m"],
+    "wheel_mass_kg": DEFAULT_VEHICLE_GEOM["wheel_mass_kg"],
+    "mass_kg": DEFAULT_PHYSICS["mass_kg"],
+    "body_x_m": DEFAULT_PHYSICS["body_size_m"][0],
+    "body_y_m": DEFAULT_PHYSICS["body_size_m"][1],
+    "body_z_m": DEFAULT_PHYSICS["body_size_m"][2],
+    "ground_clearance_m": DEFAULT_PHYSICS["ground_clearance_m"],
+    "tire_friction": DEFAULT_PHYSICS["tire_friction"],
+    "steering_limit_rad": DEFAULT_PHYSICS["steering_limit_rad"],
+    "self_collision": DEFAULT_PHYSICS["self_collision"],
+    "servo_max_rate_deg_s": DEFAULT_SERVO["max_rate_deg_s"],
+    "servo_load_rate_drop": DEFAULT_SERVO["load_rate_drop"],
+    "motor_tau_s": DEFAULT_MOTOR["tau_s"],
+    "motor_max_accel_mps2": DEFAULT_MOTOR["max_accel_mps2"],
+    "motor_max_speed_mps": DEFAULT_MOTOR["max_speed_mps"],
+    "cam_width": DEFAULT_CAMERA["width"],
+    "cam_height": DEFAULT_CAMERA["height"],
+    "cam_fps": DEFAULT_CAMERA["fps"],
+    "cam_fov_deg": DEFAULT_CAMERA["fov_deg"],
+    "cam_mount_x_m": DEFAULT_CAMERA["mount"]["x_m"],
+    "cam_mount_y_m": DEFAULT_CAMERA["mount"]["y_m"],
+    "cam_mount_z_m": DEFAULT_CAMERA["mount"]["z_m"],
+    "cam_mount_pitch_deg": DEFAULT_CAMERA["mount"]["pitch_deg"],
 }
 
 
-def vehicle_from_form(form: Any) -> Dict[str, Any]:
-    name = _form_str(form, "name").strip()
+def vehicle_form_values(vehicle: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    out = dict(VEHICLE_DEFAULTS)
+    if not isinstance(vehicle, dict):
+        return out
+    v = vehicle.get("vehicle") if isinstance(vehicle.get("vehicle"), dict) else {}
+    phys = v.get("physics") if isinstance(v.get("physics"), dict) else {}
+    act = vehicle.get("actuators") if isinstance(vehicle.get("actuators"), dict) else {}
+    servo = act.get("servo") if isinstance(act.get("servo"), dict) else {}
+    motor = act.get("motor") if isinstance(act.get("motor"), dict) else {}
+    sensors = vehicle.get("sensors") if isinstance(vehicle.get("sensors"), dict) else {}
+    cam = sensors.get("camera") if isinstance(sensors.get("camera"), dict) else {}
+    mount = cam.get("mount") if isinstance(cam.get("mount"), dict) else {}
+    direct = {
+        "wheelbase_m": v.get("wheelbase_m"), "track_width_m": v.get("track_width_m"),
+        "wheel_radius_m": v.get("wheel_radius_m"), "wheel_width_m": v.get("wheel_width_m"),
+        "wheel_mass_kg": v.get("wheel_mass_kg"), "mass_kg": phys.get("mass_kg"),
+        "ground_clearance_m": phys.get("ground_clearance_m"),
+        "tire_friction": phys.get("tire_friction"),
+        "steering_limit_rad": phys.get("steering_limit_rad"),
+        "servo_max_rate_deg_s": servo.get("max_rate_deg_s"),
+        "servo_load_rate_drop": servo.get("load_rate_drop"),
+        "motor_tau_s": motor.get("tau_s"),
+        "motor_max_accel_mps2": motor.get("max_accel_mps2"),
+        "motor_max_speed_mps": motor.get("max_speed_mps"),
+        "cam_width": cam.get("width"), "cam_height": cam.get("height"),
+        "cam_fps": cam.get("fps"), "cam_fov_deg": cam.get("fov_deg"),
+        "cam_mount_x_m": mount.get("x_m"), "cam_mount_y_m": mount.get("y_m"),
+        "cam_mount_z_m": mount.get("z_m"), "cam_mount_pitch_deg": mount.get("pitch_deg"),
+    }
+    for key, val in direct.items():
+        if val is not None:
+            out[key] = val
+    body = phys.get("body_size_m")
+    if isinstance(body, list) and len(body) == 3:
+        out["body_x_m"], out["body_y_m"], out["body_z_m"] = body
+    if isinstance(phys.get("self_collision"), bool):
+        out["self_collision"] = phys["self_collision"]
+    return out
+
+
+def vehicle_from_form(form: Any, base: Optional[Dict[str, Any]] = None,
+                      name_override: Optional[str] = None) -> Dict[str, Any]:
+    name = (name_override or form_str(form, "name")).strip()
     d = VEHICLE_DEFAULTS
     values: Dict[str, Any] = {}
     for key in ("wheelbase_m", "track_width_m", "wheel_radius_m",
@@ -321,86 +378,133 @@ def vehicle_from_form(form: Any) -> Dict[str, Any]:
                 "servo_load_rate_drop", "motor_tau_s", "motor_max_accel_mps2",
                 "motor_max_speed_mps", "cam_fov_deg", "cam_mount_x_m",
                 "cam_mount_y_m", "cam_mount_z_m", "cam_mount_pitch_deg"):
-        values[key] = _form_num(form, key, d[key], key)
+        values[key] = form_num(form, key, d[key], key)
     for key in ("cam_width", "cam_height", "cam_fps"):
-        values[key] = _form_int(form, key, d[key], key)
-    values["self_collision"] = _form_bool(form, "self_collision")
-    vehicle = {
-        "schema_version": 1,
-        "id": name,
-        "vehicle": {
-            "wheelbase_m": values["wheelbase_m"],
-            "track_width_m": values["track_width_m"],
-            "wheel_radius_m": values["wheel_radius_m"],
-            "wheel_width_m": values["wheel_width_m"],
-            "wheel_mass_kg": values["wheel_mass_kg"],
-            "servo_calibration": [[-45.0, -0.45], [0.0, 0.0], [45.0, 0.45]],
-            "physics": {
-                "mass_kg": values["mass_kg"],
-                "body_size_m": [values["body_x_m"], values["body_y_m"],
-                                values["body_z_m"]],
-                "ground_clearance_m": values["ground_clearance_m"],
-                "tire_friction": values["tire_friction"],
-                "steering_limit_rad": values["steering_limit_rad"],
-                "self_collision": values["self_collision"],
-            },
-        },
-        "actuators": {
-            "servo": {
-                "tau_s": 0.0,
-                "max_rate_deg_s": values["servo_max_rate_deg_s"],
-                "deadband_deg": 0.0,
-                "latency_s": 0.0,
-                "load_rate_drop": values["servo_load_rate_drop"],
-            },
-            "motor": {
-                "tau_s": values["motor_tau_s"],
-                "max_accel_mps2": values["motor_max_accel_mps2"],
-                "max_speed_mps": values["motor_max_speed_mps"],
-            },
-        },
-        "sensors": {
-            "camera": {
-                "width": values["cam_width"],
-                "height": values["cam_height"],
-                "fov_deg": values["cam_fov_deg"],
-                "fps": values["cam_fps"],
-                "mount": {
-                    "x_m": values["cam_mount_x_m"],
-                    "y_m": values["cam_mount_y_m"],
-                    "z_m": values["cam_mount_z_m"],
-                    "pitch_deg": values["cam_mount_pitch_deg"],
+        values[key] = form_int(form, key, d[key], key)
+    values["self_collision"] = form_bool(form, "self_collision")
+    if base is None:
+        vehicle = {
+            "schema_version": 1,
+            "id": name,
+            "vehicle": {
+                "wheelbase_m": values["wheelbase_m"],
+                "track_width_m": values["track_width_m"],
+                "wheel_radius_m": values["wheel_radius_m"],
+                "wheel_width_m": values["wheel_width_m"],
+                "wheel_mass_kg": values["wheel_mass_kg"],
+                "servo_calibration": [list(p) for p in DEFAULT_SERVO_CALIBRATION],
+                "physics": {
+                    "mass_kg": values["mass_kg"],
+                    "body_size_m": [values["body_x_m"], values["body_y_m"],
+                                    values["body_z_m"]],
+                    "ground_clearance_m": values["ground_clearance_m"],
+                    "tire_friction": values["tire_friction"],
+                    "steering_limit_rad": values["steering_limit_rad"],
+                    "self_collision": values["self_collision"],
                 },
             },
-            "imu": {
-                "accel_noise_sigma": 0.02,
-                "gyro_noise_sigma": 0.005,
-                "bias": [0, 0, 0, 0, 0, 0],
+            "actuators": {
+                "servo": {
+                    "tau_s": DEFAULT_SERVO["tau_s"],
+                    "max_rate_deg_s": values["servo_max_rate_deg_s"],
+                    "deadband_deg": DEFAULT_SERVO["deadband_deg"],
+                    "latency_s": DEFAULT_SERVO["latency_s"],
+                    "load_rate_drop": values["servo_load_rate_drop"],
+                },
+                "motor": {
+                    "tau_s": values["motor_tau_s"],
+                    "max_accel_mps2": values["motor_max_accel_mps2"],
+                    "max_speed_mps": values["motor_max_speed_mps"],
+                },
             },
-        },
-        "osd": {"enabled": False, "range_m": 1.5, "scan_angles": 60,
-                "color_rgb": [255, 0, 0]},
-    }
+            "sensors": {
+                "camera": {
+                    "width": values["cam_width"],
+                    "height": values["cam_height"],
+                    "fov_deg": values["cam_fov_deg"],
+                    "fps": values["cam_fps"],
+                    "mount": {
+                        "x_m": values["cam_mount_x_m"],
+                        "y_m": values["cam_mount_y_m"],
+                        "z_m": values["cam_mount_z_m"],
+                        "pitch_deg": values["cam_mount_pitch_deg"],
+                    },
+                },
+                "imu": {
+                    "accel_noise_sigma": DEFAULT_IMU["accel_noise_sigma"],
+                    "gyro_noise_sigma": DEFAULT_IMU["gyro_noise_sigma"],
+                    "bias": list(DEFAULT_IMU["bias"]),
+                },
+            },
+        }
+    else:
+        vehicle = copy.deepcopy(base)
+        vehicle["schema_version"] = 1
+        vehicle["id"] = name
+        v = vehicle.setdefault("vehicle", {})
+        v["wheelbase_m"] = values["wheelbase_m"]
+        v["track_width_m"] = values["track_width_m"]
+        v["wheel_radius_m"] = values["wheel_radius_m"]
+        v["wheel_width_m"] = values["wheel_width_m"]
+        v["wheel_mass_kg"] = values["wheel_mass_kg"]
+        phys = v.setdefault("physics", {})
+        phys["mass_kg"] = values["mass_kg"]
+        phys["body_size_m"] = [values["body_x_m"], values["body_y_m"],
+                               values["body_z_m"]]
+        phys["ground_clearance_m"] = values["ground_clearance_m"]
+        phys["tire_friction"] = values["tire_friction"]
+        phys["steering_limit_rad"] = values["steering_limit_rad"]
+        phys["self_collision"] = values["self_collision"]
+        act = vehicle.setdefault("actuators", {})
+        servo = act.setdefault("servo", {})
+        servo["max_rate_deg_s"] = values["servo_max_rate_deg_s"]
+        servo["load_rate_drop"] = values["servo_load_rate_drop"]
+        motor = act.setdefault("motor", {})
+        motor["tau_s"] = values["motor_tau_s"]
+        motor["max_accel_mps2"] = values["motor_max_accel_mps2"]
+        motor["max_speed_mps"] = values["motor_max_speed_mps"]
+        sensors = vehicle.setdefault("sensors", {})
+        cam = sensors.setdefault("camera", {})
+        cam["width"] = values["cam_width"]
+        cam["height"] = values["cam_height"]
+        cam["fov_deg"] = values["cam_fov_deg"]
+        cam["fps"] = values["cam_fps"]
+        mount = cam.setdefault("mount", {})
+        mount["x_m"] = values["cam_mount_x_m"]
+        mount["y_m"] = values["cam_mount_y_m"]
+        mount["z_m"] = values["cam_mount_z_m"]
+        mount["pitch_deg"] = values["cam_mount_pitch_deg"]
     validate_vehicle_data(vehicle, name=name)
     return vehicle
 
 
 def create_vehicle_from_form(data_dir: Path, form: Any) -> Path:
-    name = _form_str(form, "name").strip()
+    name = form_str(form, "name").strip()
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
-    overwrite = _form_bool(form, "overwrite")
+        raise ValidationError([NAME_HINT])
+    overwrite = form_bool(form, "overwrite")
     vehicle = vehicle_from_form(form)
     payload = json.dumps(vehicle, ensure_ascii=False, indent=2).encode("utf-8")
     return upload_vehicle(data_dir, name, payload, overwrite=overwrite)
 
 
-# -- route generation --------------------------------------------------------
+def update_vehicle_from_form(data_dir: Path, name: str, form: Any) -> Path:
+    if not valid_name(name):
+        raise ValidationError([NAME_HINT])
+    path = Path(data_dir) / f"{name}.json"
+    if not path.is_file():
+        raise ValidationError([f"vehicle '{name}' not found"])
+    base = validate_vehicle_file(path)
+    vehicle = vehicle_from_form(form, base=base, name_override=name)
+    payload = json.dumps(vehicle, ensure_ascii=False, indent=2).encode("utf-8")
+    return upload_vehicle(data_dir, name, payload, overwrite=True)
+
+
 
 def create_route_from_form(data_dir: Path, name: str, raw_waypoints: Any) -> Dict[str, Any]:
     """Plan and save a closed lap route for an existing world."""
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     world_dir = Path(data_dir) / name
     if not world_dir.is_dir():
         raise ValidationError([f"world '{name}' not found"])
@@ -424,7 +528,7 @@ def create_route_from_form(data_dir: Path, name: str, raw_waypoints: Any) -> Dic
 def world_route_preview(data_dir: Path, name: str) -> bytes:
     """Return PNG bytes of the saved route overlaid on the world's track."""
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     world_dir = Path(data_dir) / name
     if not world_dir.is_dir():
         raise ValidationError([f"world '{name}' not found"])
@@ -441,7 +545,7 @@ def world_route_preview(data_dir: Path, name: str) -> bytes:
 def world_route_header(data_dir: Path, name: str) -> str:
     """Return C header text for the saved route of a world."""
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     world_dir = Path(data_dir) / name
     if not world_dir.is_dir():
         raise ValidationError([f"world '{name}' not found"])
@@ -453,4 +557,3 @@ def world_route_header(data_dir: Path, name: str) -> str:
         return render_route_header(route, name=name)
     except RouteError as exc:
         raise ValidationError([str(exc)])
-

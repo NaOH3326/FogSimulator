@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -80,6 +81,17 @@ struct SceneConfig {
   std::vector<PedestrianRef> pedestrians;
   std::vector<MotionPath> motions;
 };
+
+inline std::string scene_path_from_args(int argc, char** argv) {
+  if (argc > 1 && argv[1] && argv[1][0]) {
+    std::string dir(argv[1]);
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir + "/scene.txt";
+  }
+  const char* env = std::getenv("FOGSIM_SCENE");
+  if (env && env[0]) return std::string(env);
+  return "scene.txt";
+}
 
 inline std::string trim_line(const std::string& s) {
   size_t a = 0, b = s.size();
@@ -237,7 +249,7 @@ inline SceneConfig parse_scene(const std::string& path) {
         }
       }
     }
-    // fogpoly / obstacle / osd are consumed by worker postproc, ignored here.
+    // fogpoly / obstacle lines are consumed by worker postproc, ignored here.
   }
   if (!seen_state) throw std::runtime_error("scene.txt: missing state_path");
   return cfg;

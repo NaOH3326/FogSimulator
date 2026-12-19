@@ -7,7 +7,7 @@ import os
 from collections import OrderedDict
 from typing import Optional
 
-from worker.state import CamState, StateBuffer, StateBufferError
+from core.state import CamState, StateBuffer
 
 EL_MIN = math.radians(5.0)
 EL_MAX = math.radians(85.0)
@@ -102,7 +102,7 @@ def apply_input(buf: StateBuffer, servo_deg: Optional[float] = None,
 
 def apply_view_op(state: CamState, op: str, dx: float = 0.0, dy: float = 0.0,
                   dz: float = 0.0) -> CamState:
-    """Update absolute camera desired state for one UI input event (DESIGN §8.4)."""
+    """Update absolute camera desired state for one UI input event."""
     for v in (dx, dy, dz):
         if not math.isfinite(float(v)):
             return state

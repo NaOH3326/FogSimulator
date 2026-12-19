@@ -2,7 +2,7 @@
 """Zero-dependency agent client for FogSim headless HTTP jobs.
 
 Example:
-  python3 examples/headless_agent.py \
+  python3 user/examples/py/headless_agent.py \
     --base-url http://127.0.0.1:18000 --api-key "$FOGSIM_API_KEY" \
     --world national2025 --vehicle demo_car --file app.py --mode fast
 

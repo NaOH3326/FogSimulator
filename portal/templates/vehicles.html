@@ -26,6 +26,12 @@
       <td>{{ v.name }}{% if not v.valid %}<div class="error">{{ v.errors | join('; ') }}</div>{% endif %}</td>
       <td>{% if v.summary %}{{ v.summary.camera }} · {{ v.summary.mass_kg }} kg{% endif %}</td>
       <td>
+        {% if v.valid %}
+        <form method="get" action="/vehicles" class="inline">
+          <input type="hidden" name="edit" value="{{ v.name }}">
+          <button type="submit" class="small">编辑</button>
+        </form>
+        {% endif %}
         <form method="post" action="/vehicles/{{ v.name }}/delete" class="inline"
               onsubmit="return confirm('删除 Vehicle {{ v.name }}?')">
           <button class="danger small">删除</button>
@@ -35,52 +41,55 @@
     {% endfor %}
   </table>
   <details class="collapsible" id="vehicle-gen-panel" {% if open_gen %}open{% endif %}>
-    <summary>生成 Vehicle</summary>
+    <summary>{% if edit_vehicle %}编辑 Vehicle: {{ edit_vehicle.id }}{% else %}生成 Vehicle{% endif %}</summary>
     <div class="details-body">
-      <form method="post" action="/vehicles/generate">
+      <form method="post" action="{% if edit_vehicle %}/vehicles/{{ edit_vehicle.id }}/edit{% else %}/vehicles/generate{% endif %}">
         <div class="form-grid">
-          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"></label>
-          <label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>
+          <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" value="{% if edit_vehicle %}{{ edit_vehicle.id }}{% endif %}" {% if edit_vehicle %}readonly{% endif %}></label>
+          {% if not edit_vehicle %}<label class="check-row"><span>Overwrite</span><input type="checkbox" name="overwrite" value="1"></label>{% endif %}
         </div>
         <div class="form-section-title">几何</div>
         <div class="form-grid">
-          <label>wheelbase_m <input name="wheelbase_m" type="number" step="any" value="0.132"></label>
-          <label>track_width_m <input name="track_width_m" type="number" step="any" value="0.153"></label>
-          <label>wheel_radius_m <input name="wheel_radius_m" type="number" step="any" value="0.032"></label>
-          <label>wheel_width_m <input name="wheel_width_m" type="number" step="any" value="0.027"></label>
-          <label>wheel_mass_kg <input name="wheel_mass_kg" type="number" step="any" value="0.03"></label>
+          <label>wheelbase_m <input name="wheelbase_m" type="number" step="any" value="{{ vf.wheelbase_m }}"></label>
+          <label>track_width_m <input name="track_width_m" type="number" step="any" value="{{ vf.track_width_m }}"></label>
+          <label>wheel_radius_m <input name="wheel_radius_m" type="number" step="any" value="{{ vf.wheel_radius_m }}"></label>
+          <label>wheel_width_m <input name="wheel_width_m" type="number" step="any" value="{{ vf.wheel_width_m }}"></label>
+          <label>wheel_mass_kg <input name="wheel_mass_kg" type="number" step="any" value="{{ vf.wheel_mass_kg }}"></label>
         </div>
         <div class="form-section-title">物理</div>
         <div class="form-grid">
-          <label>mass_kg <input name="mass_kg" type="number" step="any" value="0.65"></label>
-          <label>body_x_m <input name="body_x_m" type="number" step="any" value="0.160"></label>
-          <label>body_y_m <input name="body_y_m" type="number" step="any" value="0.120"></label>
-          <label>body_z_m <input name="body_z_m" type="number" step="any" value="0.060"></label>
-          <label>ground_clearance_m <input name="ground_clearance_m" type="number" step="any" value="0.020"></label>
-          <label>tire_friction <input name="tire_friction" type="number" step="any" value="10.0"></label>
-          <label>steering_limit_rad <input name="steering_limit_rad" type="number" step="any" min="0.45" value="0.60"></label>
-          <label class="check-row"><span>self_collision</span><input type="checkbox" name="self_collision" value="1"></label>
+          <label>mass_kg <input name="mass_kg" type="number" step="any" value="{{ vf.mass_kg }}"></label>
+          <label>body_x_m <input name="body_x_m" type="number" step="any" value="{{ vf.body_x_m }}"></label>
+          <label>body_y_m <input name="body_y_m" type="number" step="any" value="{{ vf.body_y_m }}"></label>
+          <label>body_z_m <input name="body_z_m" type="number" step="any" value="{{ vf.body_z_m }}"></label>
+          <label>ground_clearance_m <input name="ground_clearance_m" type="number" step="any" value="{{ vf.ground_clearance_m }}"></label>
+          <label>tire_friction <input name="tire_friction" type="number" step="any" value="{{ vf.tire_friction }}"></label>
+          <label>steering_limit_rad <input name="steering_limit_rad" type="number" step="any" min="0.45" value="{{ vf.steering_limit_rad }}"></label>
+          <label class="check-row"><span>self_collision</span><input type="checkbox" name="self_collision" value="1" {% if vf.self_collision %}checked{% endif %}></label>
         </div>
         <div class="form-section-title">执行器</div>
         <div class="form-grid">
-          <label>servo_max_rate_deg_s <input name="servo_max_rate_deg_s" type="number" step="any" value="300"></label>
-          <label>servo_load_rate_drop <input name="servo_load_rate_drop" type="number" step="any" value="0.35"></label>
-          <label>motor_tau_s <input name="motor_tau_s" type="number" step="any" value="0.08"></label>
-          <label>motor_max_accel_mps2 <input name="motor_max_accel_mps2" type="number" step="any" value="3.0"></label>
-          <label>motor_max_speed_mps <input name="motor_max_speed_mps" type="number" step="any" value="3.0"></label>
+          <label>servo_max_rate_deg_s <input name="servo_max_rate_deg_s" type="number" step="any" value="{{ vf.servo_max_rate_deg_s }}"></label>
+          <label>servo_load_rate_drop <input name="servo_load_rate_drop" type="number" step="any" value="{{ vf.servo_load_rate_drop }}"></label>
+          <label>motor_tau_s <input name="motor_tau_s" type="number" step="any" value="{{ vf.motor_tau_s }}"></label>
+          <label>motor_max_accel_mps2 <input name="motor_max_accel_mps2" type="number" step="any" value="{{ vf.motor_max_accel_mps2 }}"></label>
+          <label>motor_max_speed_mps <input name="motor_max_speed_mps" type="number" step="any" value="{{ vf.motor_max_speed_mps }}"></label>
         </div>
         <div class="form-section-title">相机</div>
         <div class="form-grid">
-          <label>cam_width <input name="cam_width" type="number" step="1" value="1280"></label>
-          <label>cam_height <input name="cam_height" type="number" step="1" value="720"></label>
-          <label>cam_fps <input name="cam_fps" type="number" step="1" value="50"></label>
-          <label>cam_fov_deg <input name="cam_fov_deg" type="number" step="any" value="120"></label>
-          <label>cam_mount_x_m <input name="cam_mount_x_m" type="number" step="any" value="0.085"></label>
-          <label>cam_mount_y_m <input name="cam_mount_y_m" type="number" step="any" value="0"></label>
-          <label>cam_mount_z_m <input name="cam_mount_z_m" type="number" step="any" value="0.20"></label>
-          <label>cam_mount_pitch_deg <input name="cam_mount_pitch_deg" type="number" step="any" value="-5"></label>
+          <label>cam_width <input name="cam_width" type="number" step="1" value="{{ vf.cam_width }}"></label>
+          <label>cam_height <input name="cam_height" type="number" step="1" value="{{ vf.cam_height }}"></label>
+          <label>cam_fps <input name="cam_fps" type="number" step="1" value="{{ vf.cam_fps }}"></label>
+          <label>cam_fov_deg <input name="cam_fov_deg" type="number" step="any" value="{{ vf.cam_fov_deg }}"></label>
+          <label>cam_mount_x_m <input name="cam_mount_x_m" type="number" step="any" value="{{ vf.cam_mount_x_m }}"></label>
+          <label>cam_mount_y_m <input name="cam_mount_y_m" type="number" step="any" value="{{ vf.cam_mount_y_m }}"></label>
+          <label>cam_mount_z_m <input name="cam_mount_z_m" type="number" step="any" value="{{ vf.cam_mount_z_m }}"></label>
+          <label>cam_mount_pitch_deg <input name="cam_mount_pitch_deg" type="number" step="any" value="{{ vf.cam_mount_pitch_deg }}"></label>
         </div>
-        <div class="form-actions"><button type="submit">生成 Vehicle</button></div>
+        <div class="form-actions">
+          <button type="submit">{% if edit_vehicle %}保存 Vehicle{% else %}生成 Vehicle{% endif %}</button>
+          {% if edit_vehicle %}<button type="button" class="small" onclick="location.href='/vehicles?new=1'">取消编辑</button>{% endif %}
+        </div>
       </form>
     </div>
   </details>

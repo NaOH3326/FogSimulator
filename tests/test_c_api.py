@@ -12,7 +12,7 @@ from tests.util import (
     insert_session, make_state_buffer, start_gateway_thread, wait_for,
 )
 from user.api import py_api
-from worker.state import FMT_JPEG, FrameMeta, StateBuffer
+from core.state import FMT_JPEG, FrameMeta, StateBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -129,6 +129,27 @@ def test_python_c_api_gateway(manager, gateway):
         if getattr(rt, "sim_ctx", 0):
             sim_backend.sim_close(rt.sim_ctx)
             rt.sim_ctx = 0
+    ext.close()
+    buf.close()
+
+
+def test_python_c_api_fb_init_applies_cam_init(manager, gateway):
+    insert_session(manager, sid="cccc0010", status="running")
+    buf = make_state_buffer(manager, "cccc0010", 128, 72, free_w=8, free_h=6)
+    ext = StateBuffer.open(manager.state_path("cccc0010"))
+    sock = manager.api_socket_path("cccc0010")
+    assert wait_for(lambda: os.path.exists(sock), 3.0)
+    cfg = py_api.CApiSimConfig(socket_path=sock, session="cccc0010", timeout_s=2.0)
+    fb_p = py_api.CApiFbParam(config=cfg, width=64, height=36, gray=1, quality=70)
+    fb_r = py_api.CApiFbRuntime()
+    fb_h = py_api.CApiFbHandle()
+    assert py_api.c_api_fb_init(fb_p, fb_r, fb_h) == py_api.ERR_OK
+    # CAM_INIT is sent during fb_init; no GET_FB is needed for it to take effect.
+    req = ext.read_cam_config_request()
+    assert (req.width, req.height, req.mode, req.quality, req.fps) == (64, 36, 1, 70, 0)
+    from user.api.py_api import sim_backend
+    if getattr(fb_r, "sim_ctx", 0):
+        sim_backend.sim_close(fb_r.sim_ctx)
     ext.close()
     buf.close()
 

@@ -64,6 +64,7 @@ class SimApiCamConfig(ctypes.Structure):
         ("height", ctypes.c_uint16),
         ("mode", ctypes.c_uint8),
         ("quality", ctypes.c_uint8),
+        ("fps", ctypes.c_uint16),
     ]
 
 
@@ -101,7 +102,8 @@ def get_lib():
     lib.sim_api_set_servo.restype = ctypes.c_int32
     lib.sim_api_cam_init.argtypes = [
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
-        ctypes.c_uint8, ctypes.c_uint8, ctypes.POINTER(SimApiCamConfig),
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16,
+        ctypes.POINTER(SimApiCamConfig),
     ]
     lib.sim_api_cam_init.restype = ctypes.c_int32
     lib.sim_api_get_fb.argtypes = [
@@ -178,11 +180,13 @@ def sim_set_motorspeed(ctx, left_mps: float, right_mps: float) -> int:
     return int(get_lib().sim_api_set_motorspeed(ctx, float(left_mps), float(right_mps)))
 
 
-def sim_cam_init(ctx, width: int, height: int, mode: int, quality: int):
+def sim_cam_init(ctx, width: int, height: int, mode: int, quality: int,
+                 fps: int = 0):
     cfg = SimApiCamConfig()
     rc = int(get_lib().sim_api_cam_init(
         ctx, ctypes.c_uint16(width), ctypes.c_uint16(height),
-        ctypes.c_uint8(mode), ctypes.c_uint8(quality), ctypes.byref(cfg)))
+        ctypes.c_uint8(mode), ctypes.c_uint8(quality), ctypes.c_uint16(fps),
+        ctypes.byref(cfg)))
     return rc, cfg
 
 
@@ -316,6 +320,11 @@ def c_api_fb_init(param: CApiFbParam, runtime: CApiFbRuntime,
     runtime.sim_ctx = ctx
     handle.object_param = param
     handle.object_runtime = runtime
+    if param.width > 0 and param.height > 0:
+        # Apply CAM_INIT at init (fps=0 follows source camera; outer API has no
+        # fps field). Config errors stay deferred to c_api_get_fb.
+        sim_cam_init(ctx, int(param.width), int(param.height),
+                     1 if param.gray else 0, int(param.quality), 0)
     return errors.ERR_OK
 
 

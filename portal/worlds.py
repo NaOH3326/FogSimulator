@@ -13,11 +13,15 @@ from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
 
-from worker.qr import MAX_QR_CODES, MAX_QR_CONTENT_BYTES
-from worker.skybox import SKYBOX_THEMES
+from core.geom import (
+    CIRCLE_OBSTACLES, obstacle_footprint_inside, point_in_obstacle,
+)
+from core.qr import MAX_QR_CODES, MAX_QR_CONTENT_BYTES
+from core.skybox import SKYBOX_THEMES
 
 from .validation import (
-    ValidationError, check_finite, check_positive, is_finite, raise_if, valid_name,
+    NAME_HINT, ValidationError, check_finite, check_positive, is_finite,
+    raise_if, valid_name,
 )
 
 MAX_FIELD_M = 200.0
@@ -26,43 +30,10 @@ MAX_FOG_POLYS = 64
 MAX_FOG_VERTICES = 256
 MAX_TRACK_DIM = 4096
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-CIRCLE_OBSTACLES = ("barrel", "pedestrian")
 MOTION_MODES = ("loop", "patrol")
 MAX_MOTION_WAYPOINTS = 64
 MAX_PEDESTRIAN_MASS_KG = 20.0
 MAX_MOTION_SPEED_MPS = 2.0
-
-
-def _point_in_obstacle(ob: Dict[str, Any], x: float, y: float) -> bool:
-    ox, oy = float(ob["x"]), float(ob["y"])
-    if ob.get("type") in CIRCLE_OBSTACLES:
-        r = float(ob["diameter_m"]) / 2.0
-        return (x - ox) ** 2 + (y - oy) ** 2 <= r * r + 1e-12
-    if ob.get("type") == "box":
-        sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
-        yaw = float(ob.get("yaw_rad", 0.0))
-        c, s = math.cos(-yaw), math.sin(-yaw)
-        lx = c * (x - ox) - s * (y - oy)
-        ly = s * (x - ox) + c * (y - oy)
-        return abs(lx) <= sx / 2.0 + 1e-12 and abs(ly) <= sy / 2.0 + 1e-12
-    return False
-
-
-def _obstacle_footprint_inside(ob: Dict[str, Any], W: float, H: float) -> bool:
-    x, y = float(ob["x"]), float(ob["y"])
-    if ob.get("type") in CIRCLE_OBSTACLES:
-        r = float(ob["diameter_m"]) / 2.0
-        return x - r >= -1e-9 and x + r <= W + 1e-9 and y - r >= -1e-9 and y + r <= H + 1e-9
-    sx, sy = float(ob["size_m"][0]), float(ob["size_m"][1])
-    yaw = float(ob.get("yaw_rad", 0.0))
-    c, s = math.cos(yaw), math.sin(yaw)
-    for lx in (-sx / 2.0, sx / 2.0):
-        for ly in (-sy / 2.0, sy / 2.0):
-            px = x + c * lx - s * ly
-            py = y + s * lx + c * ly
-            if px < -1e-9 or px > W + 1e-9 or py < -1e-9 or py > H + 1e-9:
-                return False
-    return True
 
 
 def _convex_polygon(poly: Any) -> bool:
@@ -277,9 +248,9 @@ def validate_world_data(world: Any, name: Optional[str] = None,
             errors.append(f"obstacles[{i}].motion is only supported for pedestrian")
         if (is_finite(ob.get("x")) and is_finite(ob.get("y")) and Wf > 0 and Hf > 0
                 and not any(e.startswith(f"obstacles[{i}].") for e in errors)):
-            if not _obstacle_footprint_inside(ob, Wf, Hf):
+            if not obstacle_footprint_inside(ob, Wf, Hf):
                 errors.append(f"obstacles[{i}] must be fully inside the field")
-            if _point_in_obstacle(ob, sx, sy):
+            if point_in_obstacle(ob, sx, sy):
                 errors.append("track.start must not overlap obstacles")
 
     if directory is not None:
@@ -384,7 +355,7 @@ def save_world_route(directory: Path, route: Dict[str, Any]) -> Path:
 def upload_world(data_dir: Path, name: str, world_bytes: bytes, track_png_bytes: bytes,
                  overwrite: bool = False) -> Path:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     if len(world_bytes) > MAX_UPLOAD_BYTES or len(track_png_bytes) > MAX_UPLOAD_BYTES:
         raise ValidationError(["uploaded file exceeds 10MiB limit"])
     try:
@@ -428,7 +399,7 @@ def upload_world(data_dir: Path, name: str, world_bytes: bytes, track_png_bytes:
 
 def delete_world(data_dir: Path, name: str) -> None:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     dest = Path(data_dir) / name
     if not dest.is_dir():
         raise ValidationError([f"world '{name}' not found"])
@@ -438,7 +409,7 @@ def delete_world(data_dir: Path, name: str) -> None:
 def set_world_background(data_dir: Path, name: str, theme: str) -> None:
     """Atomically update ``background`` in an existing world.json."""
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     if theme not in SKYBOX_THEMES:
         raise ValidationError([f"background must be one of {list(SKYBOX_THEMES)}"])
     root = Path(data_dir)

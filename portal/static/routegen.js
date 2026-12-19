@@ -24,43 +24,23 @@
     loadToken: 0,
   };
 
-  function r3(v) { return Math.round(Number(v) * 1000) / 1000; }
-  function esc(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-  function setStatus(msg) { if (statusEl) statusEl.textContent = msg || ""; }
+  const FC = window.FogCanvas;
+  function r3(v) { return FC.r3(v); }
+  function esc(s) { return FC.esc(s); }
+  function setStatus(msg) { FC.setStatus(statusEl, msg); }
   function viewSize() {
-    const W = canvas.clientWidth || 800;
-    const H = state.img ? W * state.img.naturalHeight / state.img.naturalWidth : 500;
-    return { W, H };
+    const iw = state.img ? state.img.naturalWidth : 0;
+    const ih = state.img ? state.img.naturalHeight : 0;
+    return FC.viewSize(canvas, iw, ih);
   }
   function w2c(x, y) {
     const { W, H } = viewSize();
-    return [x / state.width * W, (1 - y / state.height) * H];
+    return FC.w2c(x, y, state.width, state.height, W, H);
   }
   function c2w(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    const mx = (clientX - rect.left) / Math.max(1, rect.width);
-    const my = (clientY - rect.top) / Math.max(1, rect.height);
-    return {
-      x: r3(Math.max(0, Math.min(1, mx)) * state.width),
-      y: r3(Math.max(0, Math.min(1, 1 - my)) * state.height),
-    };
+    return FC.c2w(clientX, clientY, canvas, state.width, state.height);
   }
-  function resizeCanvas() {
-    if (!state.img) return;
-    const dpr = window.devicePixelRatio || 1;
-    const W = Math.max(200, (canvas.parentElement ? canvas.parentElement.clientWidth : 800) - 16);
-    const H = W * state.img.naturalHeight / Math.max(1, state.img.naturalWidth);
-    canvas.style.display = "block";
-    if (placeholder) placeholder.style.display = "none";
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw();
-  }
+  function resizeCanvas() { FC.resizeCanvas(canvas, ctx, placeholder, state.img, draw); }
 
   function draw() {
     if (!state.img) return;
@@ -153,7 +133,6 @@
           + `<span>(${esc(p[0])}, ${esc(p[1])})</span></div></div>`;
       });
     }
-    h += `<div class="wg-hint">路线会依次连接所有路径点并闭合回第 1 个点。路径点顺序就是行驶顺序。</div>`;
     panel.innerHTML = h;
   }
 

@@ -27,7 +27,6 @@ def test_scene_text_has_required_lines(sample_world, sample_vehicle):
         "fogpoly 4 3 1 5 1 5 3 3 3",
         "obstacle barrel 2.35 1.55 0.3 0.5",
         "obstacle box 4.1 2.6 0.4 0.4 0.5 0",
-        "osd 0 1.5 60 255 0 0",
     ):
         assert expected in text, expected
 
@@ -110,8 +109,8 @@ def test_generate_worldgen_layout_and_controllers_copy(tmp_path, sample_world, s
     assert (sid / "controllers" / "freecam" / "freecam").is_file()
     (sid / "world.json").write_text(json.dumps(sample_world))
     (sid / "vehicle.json").write_text(json.dumps(sample_vehicle))
-    w, v = worldgen.load_session_inputs(str(sid))
-    assert w["id"] == "demo" and v["id"] == "demo_car"
+    assert json.loads((sid / "world.json").read_text())["id"] == "demo"
+    assert json.loads((sid / "vehicle.json").read_text())["id"] == "demo_car"
 
 
 def test_pedestrian_motion_qr_and_background(tmp_path, sample_world, sample_vehicle):

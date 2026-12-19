@@ -13,7 +13,7 @@ AUTH = {"Authorization": "Bearer secret-key"}
 def _fake_running(manager):
     """Replace Webots start with a synchronous preparing -> running transition."""
     def fake_start(sid, webots_mode=None):
-        manager._update_status(sid, "running", ("preparing",))
+        manager.update_status(sid, "running", ("preparing",))
         return manager.get_by_sid(sid)
     manager.start_simulation = fake_start
 

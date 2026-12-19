@@ -1,26 +1,23 @@
 """Worker camera pipeline: BGRA->RGB888 sensor image + envconfig perturbations.
 
-The ``processed`` slot carries the *real* full-resolution camera image plus
-optional envconfig disturbances (no OSD / simulator overlays). ``world.json``
-``track.fog_polygons`` act as zero-visibility fog zones: when the camera ground
-point lies inside any polygon the whole camera frame is pure white (Free View
-is never affected). The ``fb`` JPEG slot is generated from the same image
-according to the latest ``cam_init`` request (resize / grayscale / quality
-cap). Legacy OSD raycasting helpers remain for compatibility/tests only.
+Envconfig fog is applied only while the camera ground point lies inside a
+``world.json`` ``track.fog_polygons`` zone. ``visibility_m == 0`` fills the
+frame with the fog color. The ``processed`` slot keeps full resolution; the
+``fb`` JPEG slot follows the latest ``cam_init`` request.
 """
 
 from __future__ import annotations
 
 import math
 import threading
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
-from . import frames
-from .envconfig import resolve_envconfig
-from .state import (
+from core import frames
+from core.envconfig import resolve_envconfig
+from core.state import (
     FB_CAPACITY, FMT_JPEG, FMT_RGB888, MODE_GRAY, CamConfig, Frame, FrameMeta,
     StateBuffer, StateBufferBusy,
 )
@@ -65,136 +62,23 @@ def camera_fogged(world: Dict[str, Any], car_pose: Tuple[float, float, float],
     return any(point_in_convex_polygon(p, cx, cy) for p in polys)
 
 
-def _ray_circle(ox: float, oy: float, dx: float, dy: float,
-                cx: float, cy: float, r: float) -> Optional[float]:
-    fx, fy = ox - cx, oy - cy
-    a = dx * dx + dy * dy
-    b = 2 * (fx * dx + fy * dy)
-    c = fx * fx + fy * fy - r * r
-    disc = b * b - 4 * a * c
-    if disc < 0 or a <= 1e-15:
-        return None
-    sq = math.sqrt(disc)
-    t1 = (-b - sq) / (2 * a)
-    t2 = (-b + sq) / (2 * a)
-    if t1 >= 0:
-        return t1
-    if t2 >= 0:
-        return t2
-    return None
-
-
-def _ray_box(ox: float, oy: float, dx: float, dy: float, cx: float, cy: float,
-             yaw: float, sx: float, sy: float) -> Optional[float]:
-    c, s = math.cos(-yaw), math.sin(-yaw)
-    lx, ly = c * (ox - cx) - s * (oy - cy), s * (ox - cx) + c * (oy - cy)
-    ldx, ldy = c * dx - s * dy, s * dx + c * dy
-    hx, hy = sx / 2.0, sy / 2.0
-    tmin, tmax = -math.inf, math.inf
-    for o, d, h in ((lx, ldx, hx), (ly, ldy, hy)):
-        if abs(d) < 1e-15:
-            if o < -h or o > h:
-                return None
-        else:
-            t1, t2 = (-h - o) / d, (h - o) / d
-            if t1 > t2:
-                t1, t2 = t2, t1
-            tmin, tmax = max(tmin, t1), min(tmax, t2)
-            if tmin > tmax:
-                return None
-    if tmax < 0:
-        return None
-    return tmin if tmin >= 0 else tmax
-
-
-def raycast_obstacles(world: Dict[str, Any], ox: float, oy: float,
-                      angle: float, max_range: float) -> Optional[Tuple[float, float]]:
-    dx, dy = math.cos(angle), math.sin(angle)
-    best: Optional[float] = None
-    for ob in world.get("obstacles", []) or []:
-        t = None
-        if ob.get("type") == "barrel":
-            t = _ray_circle(ox, oy, dx, dy, float(ob["x"]), float(ob["y"]),
-                            float(ob["diameter_m"]) / 2.0)
-        elif ob.get("type") == "box":
-            sx, sy = ob["size_m"][0], ob["size_m"][1]
-            t = _ray_box(ox, oy, dx, dy, float(ob["x"]), float(ob["y"]),
-                         float(ob.get("yaw_rad", 0.0)), float(sx), float(sy))
-        if t is not None and 0 <= t <= max_range:
-            if best is None or t < best:
-                best = t
-    if best is None:
-        return None
-    return (ox + best * dx, oy + best * dy)
-
-
-def compute_osd_pixels(world: Dict[str, Any], vehicle: Dict[str, Any],
-                       car_pose: Tuple[float, float, float]) -> List[Tuple[int, int]]:
-    osd = {**{"enabled": False, "range_m": 1.5, "scan_angles": 60}, **vehicle.get("osd", {})}
-    if not osd.get("enabled"):
-        return []
-    cam = vehicle.get("sensors", {}).get("camera", {})
-    width = int(cam.get("width", 640))
-    height = int(cam.get("height", 480))
-    hfov = math.radians(float(cam.get("fov_deg", 60.0)))
-    mount_cfg = cam.get("mount", {})
-    mx = float(mount_cfg.get("x_m", 0.12))
-    my = float(mount_cfg.get("y_m", 0.0))
-    mz = float(mount_cfg.get("z_m", 0.16))
-    pitch_deg = float(mount_cfg.get("pitch_deg", 0.0))
-    intr = frames.CameraIntrinsics(width, height, hfov)
-    n = max(1, min(720, int(osd.get("scan_angles", 60))))
-    max_range = float(osd.get("range_m", 1.5))
-    out: List[Tuple[int, int]] = []
-    for i in range(n):
-        off = 0.0 if n == 1 else -hfov / 2.0 + hfov * i / (n - 1)
-        hit = raycast_obstacles(world, car_pose[0], car_pose[1],
-                                car_pose[2] + off, max_range)
-        if hit is None:
-            continue
-        u, v, depth = frames.project_camera_point_ex(
-            (hit[0], hit[1], mz), car_pose, (mx, my, mz, pitch_deg), intr)
-        if depth <= 0:
-            continue
-        px, py = int(round(u)), int(round(v))
-        if 0 <= px < width and 0 <= py < height:
-            out.append((px, py))
-    return out
-
-
-def _draw_dots(rgb: np.ndarray, pixels: Iterable[Tuple[int, int]],
-               color: Sequence[int], radius: int = 1) -> None:
-    h, w = rgb.shape[0], rgb.shape[1]
-    col = np.array([int(c) for c in color], dtype=np.uint8)
-    for x, y in pixels:
-        x0, x1 = max(0, x - radius), min(w, x + radius + 1)
-        y0, y1 = max(0, y - radius), min(h, y + radius + 1)
-        if x0 < x1 and y0 < y1:
-            rgb[y0:y1, x0:x1, :] = col
-
-
 def apply_camera_fog(rgb: np.ndarray, env: Dict[str, Any],
                      vehicle: Optional[Dict[str, Any]] = None) -> np.ndarray:
-    """Depth-approximated optical fog for the onboard camera only.
-
-    Webots' global ``Fog`` node also fogs the supervisor Free View, which makes
-    zoomed-out debugging unusable. Fog is therefore applied here on the real
-    camera image (processed/FB slots), leaving the Free View slot untouched.
-    Distance is estimated by intersecting each camera ray with the ground
-    plane; rays above the horizon are treated as fully attenuated.
-    """
+    """Depth-approximated optical fog for the onboard camera only."""
     fog = env.get("fog", {})
     if not fog.get("enabled"):
         return rgb
     vis = float(fog.get("visibility_m", 10.0))
-    if vis <= 0.0:
-        return rgb
     fog_type = str(fog.get("fog_type", "EXPONENTIAL2"))
     color = np.asarray(fog.get("color_rgb", [235, 240, 245]), dtype=np.float32)
     color = np.clip(color, 0.0, 255.0)
     h, w = rgb.shape[:2]
     if h <= 0 or w <= 0:
         return rgb
+    if vis <= 0.0:
+        out = np.empty_like(rgb)
+        out[:] = np.clip(np.rint(color), 0, 255).astype(np.uint8)
+        return out
 
     cam_cfg = (vehicle or {}).get("sensors", {}).get("camera", {}) if vehicle else {}
     mount = cam_cfg.get("mount", {}) if isinstance(cam_cfg, dict) else {}
@@ -205,8 +89,7 @@ def apply_camera_fog(rgb: np.ndarray, env: Dict[str, Any],
     scale = max(1, int(math.ceil(max(w / 640.0, h / 360.0))))
     fw, fh = max(2, (w + scale - 1) // scale), max(2, (h + scale - 1) // scale)
     f = (fw * 0.5) / math.tan(hfov * 0.5)
-    # Pixel rays in camera frame: +X forward, +Y left, +Z up. Match
-    # worker.frames.project_camera_point_ex's u/v sign conventions.
+    # Pixel rays in camera frame: +X forward, +Y left, +Z up.
     u = (np.arange(fw, dtype=np.float32) + 0.5 - fw * 0.5)
     v = (np.arange(fh, dtype=np.float32) + 0.5 - fh * 0.5)
     left = -(u / f)[None, :]
@@ -307,22 +190,19 @@ def process_raw_frame(raw: Frame, world: Optional[Dict[str, Any]] = None,
     """Return the real camera image for one raw frame (None if dropped)."""
     w, h = raw.meta.width, raw.meta.height
     rgb = bgra_to_rgb(raw.pixels, w, h)
-    if world is not None:
-        polys = world.get("track", {}).get("fog_polygons") or []
-        if polys:
-            cam_cfg = (vehicle or {}).get("sensors", {}).get("camera", {}) \
-                if vehicle else {}
-            mount_cfg = cam_cfg.get("mount", {}) if isinstance(cam_cfg, dict) else {}
-            mount = (float(mount_cfg.get("x_m", 0.0)),
-                     float(mount_cfg.get("y_m", 0.0)),
-                     float(mount_cfg.get("z_m", 0.16)),
-                     float(mount_cfg.get("pitch_deg", 0.0)))
-            m = raw.meta
-            pose = (float(m.pose_x), float(m.pose_y), float(m.pose_yaw))
-            if camera_fogged(world, pose, mount):
-                return np.full((h, w, 3), 255, dtype=np.uint8)
     env = resolve_envconfig(envconfig)
-    rgb = apply_camera_fog(rgb, env, vehicle)
+    if world is not None:
+        cam_cfg = (vehicle or {}).get("sensors", {}).get("camera", {}) \
+            if vehicle else {}
+        mount_cfg = cam_cfg.get("mount", {}) if isinstance(cam_cfg, dict) else {}
+        mount = (float(mount_cfg.get("x_m", 0.0)),
+                 float(mount_cfg.get("y_m", 0.0)),
+                 float(mount_cfg.get("z_m", 0.16)),
+                 float(mount_cfg.get("pitch_deg", 0.0)))
+        m = raw.meta
+        pose = (float(m.pose_x), float(m.pose_y), float(m.pose_yaw))
+        if camera_fogged(world, pose, mount):
+            rgb = apply_camera_fog(rgb, env, vehicle)
     return apply_camera_env(rgb, env, raw.meta.epoch, raw.meta.seq,
                             raw.meta.capture_ns)
 
@@ -380,6 +260,7 @@ class PostProcessor:
         self.last_version = -1
         self.cfg = CamConfig(quality=80)
         self.cfg_req_seq = -1
+        self.last_fb_capture_ns: Optional[int] = None
         self.error: Optional[str] = None
 
     def stop(self) -> None:
@@ -393,13 +274,14 @@ class PostProcessor:
 
     def _apply_config(self, buf: StateBuffer, req: CamConfig, epoch: int) -> None:
         self.cfg = req
+        self.last_fb_capture_ns = None
         try:
             buf.fb.invalidate(epoch, 0)
         except Exception:
             pass
         try:
             buf.write_cam_config_applied(req.req_seq, req.width, req.height,
-                                         req.mode, req.quality)
+                                         req.mode, req.quality, req.fps)
         except Exception:
             pass
         self.last_version = -1
@@ -426,6 +308,7 @@ class PostProcessor:
                 self.processed_epoch = m.epoch
                 self.processed_seq = 0
                 self.last_version = version
+                self.last_fb_capture_ns = None
                 return True
             return False
         if version == self.last_version and m.seq == self.processed_seq and not changed:
@@ -444,16 +327,25 @@ class PostProcessor:
             bytes=int(rgb.size))
         buf.processed.write(meta, rgb.tobytes())
         cfg = self.cfg
-        cap = int(self.env["camera"].get("jpeg_quality_cap", 100))
-        jpg, ow, oh, mode, quality = encode_camera_fb(
-            rgb, cfg.width or buf.layout.raw_w, cfg.height or buf.layout.raw_h,
-            cfg.mode, cfg.quality, cap)
-        fb_meta = FrameMeta(
-            epoch=m.epoch, seq=m.seq, capture_ns=m.capture_ns,
-            width=ow, height=oh, format=FMT_JPEG, valid=1,
-            pose_x=m.pose_x, pose_y=m.pose_y, pose_yaw=m.pose_yaw,
-            bytes=len(jpg), mode=mode, quality=quality)
-        buf.fb.write(fb_meta, jpg)
+        emit_fb = True
+        fps = int(cfg.fps or 0)
+        if fps > 0 and self.last_fb_capture_ns is not None:
+            gap_ns = 1_000_000_000.0 / float(fps)
+            if (m.capture_ns >= self.last_fb_capture_ns
+                    and (m.capture_ns - self.last_fb_capture_ns) < gap_ns):
+                emit_fb = False
+        if emit_fb:
+            cap = int(self.env["camera"].get("jpeg_quality_cap", 100))
+            jpg, ow, oh, mode, quality = encode_camera_fb(
+                rgb, cfg.width or buf.layout.raw_w, cfg.height or buf.layout.raw_h,
+                cfg.mode, cfg.quality, cap)
+            fb_meta = FrameMeta(
+                epoch=m.epoch, seq=m.seq, capture_ns=m.capture_ns,
+                width=ow, height=oh, format=FMT_JPEG, valid=1,
+                pose_x=m.pose_x, pose_y=m.pose_y, pose_yaw=m.pose_yaw,
+                bytes=len(jpg), mode=mode, quality=quality)
+            buf.fb.write(fb_meta, jpg)
+            self.last_fb_capture_ns = m.capture_ns
         self.processed_epoch = m.epoch
         self.processed_seq = m.seq
         self.last_version = version

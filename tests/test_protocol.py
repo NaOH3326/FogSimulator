@@ -12,7 +12,7 @@ import pytest
 from tests.util import (
     insert_session, make_state_buffer, start_gateway_thread, wait_for,
 )
-from worker.state import (
+from core.state import (
     FB_CAPACITY, FMT_JPEG, USER_CAPACITY, FrameMeta, StateBuffer,
 )
 
@@ -253,19 +253,19 @@ def test_cam_init_and_fb_header(manager, gateway):
     jpg0 = make_jpeg(64, 36)
     ext.fb.write(FrameMeta(epoch=0, seq=1, capture_ns=5, width=64, height=36,
                            format=FMT_JPEG, valid=1, mode=0, quality=80), jpg0)
-    s.sendall(pack(TYPE_CAM_INIT, struct.pack("<HHBBH", 64, 36, 1, 70, 0)))
+    s.sendall(pack(TYPE_CAM_INIT, struct.pack("<HHBBH", 64, 36, 1, 70, 20)))
     t, p = read_frame(s)
     assert t == TYPE_CAM_INIT_OK and len(p) == 8
-    assert struct.unpack("<HHBBH", p) == (64, 36, 1, 70, 0)
+    assert struct.unpack("<HHBBH", p) == (64, 36, 1, 70, 20)
     cfg = ext.read_cam_config_request()
-    assert (cfg.width, cfg.height, cfg.mode, cfg.quality) == (64, 36, 1, 70)
+    assert (cfg.width, cfg.height, cfg.mode, cfg.quality, cfg.fps) == (64, 36, 1, 70, 20)
     # Server-side CAM_INIT invalidated the old FB frame.
     s.sendall(pack(TYPE_GET_FB))
     expect_error(s, "NO_FRAME")
-    for args in ((64, 48, 0, 80), (32, 18, 0, 80), (64, 36, 2, 80),
-                 (64, 36, 0, 0), (64, 36, 0, 101), (65, 37, 0, 80),
-                 (256, 144, 0, 80)):
-        s.sendall(pack(TYPE_CAM_INIT, struct.pack("<HHBBH", *args, 0)))
+    for args in ((64, 48, 0, 80, 0), (32, 18, 0, 80, 0), (64, 36, 2, 80, 0),
+                 (64, 36, 0, 0, 0), (64, 36, 0, 101, 0), (65, 37, 0, 80, 0),
+                 (256, 144, 0, 80, 0), (64, 36, 0, 80, 101)):
+        s.sendall(pack(TYPE_CAM_INIT, struct.pack("<HHBBH", *args)))
         expect_error(s, "BAD_CONFIG")
     # Still alive after rejected configs.
     s.sendall(pack(TYPE_CAM_INIT, struct.pack("<HHBBH", 128, 72, 0, 95, 0)))

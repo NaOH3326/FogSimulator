@@ -13,29 +13,17 @@ import textwrap
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import frames, qr, skybox
-from .envconfig import ideal_envconfig, resolve_envconfig
+from core import frames, qr, skybox
+from core.defaults import (
+    DEFAULT_CAMERA, DEFAULT_IMU, DEFAULT_MOTOR, DEFAULT_PHYSICS,
+    DEFAULT_SERVO, DEFAULT_SERVO_CALIBRATION, DEFAULT_VEHICLE_GEOM,
+)
+from core.envconfig import ideal_envconfig, resolve_envconfig
+from core.state import initial_cam_state
 
-DEFAULT_VEHICLE_GEOM = {
-    "wheelbase_m": 0.132, "track_width_m": 0.153, "wheel_radius_m": 0.032,
-    "wheel_width_m": 0.027, "wheel_mass_kg": 0.03,
-}
-DEFAULT_PHYSICS = {
-    "mass_kg": 0.65, "body_size_m": [0.160, 0.120, 0.060], "ground_clearance_m": 0.020,
-    "tire_friction": 10.0, "steering_limit_rad": 0.60, "self_collision": False,
-}
-DEFAULT_SERVO = {"tau_s": 0.0, "max_rate_deg_s": 300.0, "deadband_deg": 0.0,
-                 "latency_s": 0.0, "load_rate_drop": 0.0}
 SERVO_REFRESH_HZ = 50.0
 STEER_TORQUE_NM = 20.0 * 9.80665 * 0.01  # 20 kgf*cm
-DEFAULT_MOTOR = {"tau_s": 0.08, "max_accel_mps2": 3.0, "max_speed_mps": 3.0}
 GROUND_MARGIN_M = 2.0  # visual/collision platform around the track texture
-DEFAULT_CAMERA = {
-    "width": 1280, "height": 720, "fov_deg": 120.0, "fps": 50,
-    "mount": {"x_m": 0.085, "y_m": 0.0, "z_m": 0.20, "pitch_deg": -5.0},
-}
-DEFAULT_IMU = {"accel_noise_sigma": 0.02, "gyro_noise_sigma": 0.005, "bias": [0] * 6}
-DEFAULT_OSD = {"enabled": False, "range_m": 1.5, "scan_angles": 60, "color_rgb": [255, 0, 0]}
 FREECAM_W, FREECAM_H, FREECAM_SAMPLE_STEPS = 1280, 720, 3
 IMU_SEED = 12345
 BASIC_TIME_STEP_MS = 10
@@ -127,7 +115,7 @@ def _first_segment_yaw(motion: Dict[str, Any]) -> float:
 
 def _calibration_points(vehicle: Dict[str, Any]) -> List[tuple]:
     raw = (vehicle.get("vehicle", {}).get("servo_calibration")
-           or [[-45.0, -0.5], [0.0, 0.0], [45.0, 0.5]])
+           or DEFAULT_SERVO_CALIBRATION)
     return [(float(p[0]), float(p[1])) for p in raw]
 
 
@@ -144,7 +132,6 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
     cam = {**DEFAULT_CAMERA, **vehicle.get("sensors", {}).get("camera", {})}
     mount = {**DEFAULT_CAMERA["mount"], **cam.get("mount", {})}
     imu = {**DEFAULT_IMU, **vehicle.get("sensors", {}).get("imu", {})}
-    osd = {**DEFAULT_OSD, **vehicle.get("osd", {})}
     calib = _calibration_points(vehicle)
     steps = camera_sample_steps(cam)
     lines = [
@@ -204,18 +191,12 @@ def build_scene_text(world: Dict[str, Any], vehicle: Dict[str, Any],
                     f"motion {defname} {ob.get('id', 'pedestrian')} "
                     f"{motion.get('mode', 'patrol')} {_num(motion.get('speed_mps', 0.8))} "
                     f"{len(wps)} {flat}")
-    lines.append("osd " + ("1" if osd.get("enabled") else "0") + " " +
-                 _num(osd["range_m"]) + " " + str(int(osd["scan_angles"])) + " " +
-                 " ".join(str(int(c)) for c in osd["color_rgb"]))
     return "\n".join(lines) + "\n"
 
-
-# === WORLdGEN_PART2 ===
 
 def _wheel_solid(name: str, wheel_radius: float, wheel_width: float, wheel_mass: float,
                  translation: str = "0 0 0") -> str:
     # Webots Cylinder's axis is local Z, which is already the wheel axle.
-    # Tech-style wheel: slick tire + metallic rim disc + neon hub + alloy spokes.
     wr, ww = wheel_radius, wheel_width
     spokes = []
     for k in range(5):
@@ -410,8 +391,6 @@ def _car_wbt(world: Dict[str, Any], vehicle: Dict[str, Any], sid_dir: str) -> st
     children [ Box {{ size {_num(bl)} {_num(bh)} {_num(bw)} }} ]
   }}"""
 
-    # Futuristic robot-car shell: graphite chassis, metallic blue armor,
-    # tinted canopy, roof LiDAR puck, LED light bars, rear wing and camera pod.
     body_top = gc + bh
     night = (0.035, 0.045, 0.065)
     carbon = (0.055, 0.065, 0.085)
@@ -539,13 +518,8 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
     margin = GROUND_MARGIN_M
     platform_w = W + 2.0 * margin
     platform_h = H + 2.0 * margin
-    target = (W / 2.0, H / 2.0, 0.0)
-    hfov = math.radians(60.0)
-    vfov = 2 * math.atan(math.tan(hfov / 2) * FREECAM_H / FREECAM_W)
-    dist = max((W / 2) / math.tan(hfov / 2), (H / 2) / math.tan(vfov / 2)) * 1.15
     plat_col = (0.941176, 0.941176, 0.941176)
-    # Four coplanar strips around the textured track plane keep the off-track
-    # surface continuous out to the platform edge (no sky/void next to lane).
+    # Four ground strips around the track plane.
     plat_strips = [
         (-margin / 2.0, -H / 2.0, margin, H + 2.0 * margin),       # west
         (W + margin / 2.0, -H / 2.0, margin, H + 2.0 * margin),    # east
@@ -563,9 +537,12 @@ def build_world_wbt(world: Dict[str, Any], vehicle: Dict[str, Any],
   ]
 }}""")
     platform_visual = "\n".join(platform_blocks)
-    az, el = math.radians(45.0), math.radians(35.0)
-    eye_w = frames.freecam_eye_webots(target[0], target[1], target[2], dist, az, el)
-    target_w = frames.world2d_to_webots(*target)
+    freecam = initial_cam_state(world)
+    eye_w = frames.freecam_eye_webots(
+        freecam.target_x, freecam.target_y, freecam.target_z,
+        freecam.distance, freecam.azimuth, freecam.elevation)
+    target_w = frames.world2d_to_webots(
+        freecam.target_x, freecam.target_y, freecam.target_z)
     rot = frames.look_at_axis_angle(eye_w, target_w)
 
     obstacles = []
@@ -742,12 +719,3 @@ def generate_worldgen(sid_dir: str, state_path: str, world: Dict[str, Any],
     scene_path.write_text(scene, encoding="utf-8")
     copy_controllers(str(sid), app_root)
     return {"wbt_path": str(wbt_path), "scene_path": str(scene_path)}
-
-
-def load_session_inputs(sid_dir: str):
-    sid = Path(sid_dir)
-    world = json.loads((sid / "world.json").read_text(encoding="utf-8"))
-    vehicle = json.loads((sid / "vehicle.json").read_text(encoding="utf-8"))
-    return world, vehicle
-
-

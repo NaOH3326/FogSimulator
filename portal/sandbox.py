@@ -42,8 +42,7 @@ def _probe(name: str, exe: str) -> bool:
     if name == "bwrap":
         cmd = [exe, "--ro-bind", "/", "/", "--unshare-all", "--", "/bin/true"]
     elif name == "nsjail":
-        # Container runtimes generally reject procfs mounts; use the same
-        # --disable_proc mode as the real compile sandbox for the probe.
+        # Probe with --disable_proc like the real sandbox.
         cmd = [exe, "-Mo", "--quiet", "--chroot", "/", "--disable_proc",
                "--", "/bin/true"]
     else:
@@ -67,10 +66,6 @@ def _auto_backend() -> str:
     raise SandboxError(
         "no usable sandbox backend: neither nsjail nor bubblewrap works; "
         "set FOGSIM_SANDBOX=nsjail|bwrap|local (local is for development only)")
-
-
-def clear_backend_cache() -> None:
-    _auto_backend.cache_clear()
 
 
 def resolve_backend(mode: Optional[str] = None) -> str:
@@ -175,8 +170,7 @@ def build_sandbox_command(
             raise SandboxError("bubblewrap (bwrap) is not installed")
         argv = [exe, "--die-with-parent", "--unshare-all",
                 "--ro-bind", "/usr", "/usr"]
-        # Ubuntu usrmerge: bind the top-level system links without exposing
-        # /data, /home, /root, or any host session directory.
+        # Bind top-level usrmerge links without exposing host directories.
         for name in ("bin", "sbin", "lib", "lib64"):
             path = Path("/") / name
             if path.is_symlink():
@@ -185,8 +179,6 @@ def build_sandbox_command(
                 argv += ["--ro-bind", str(path), f"/{name}"]
         if Path("/etc").is_dir():
             argv += ["--ro-bind", "/etc", "/etc"]
-        # Do not mount procfs: container runtimes often reject proc mounts,
-        # and compilation does not require /proc. Keep the host /proc hidden.
         argv += ["--dev", "/dev", "--tmpfs", "/tmp"]
         if sdk_dir.is_dir():
             argv += ["--dir", "/opt/fogsim",
@@ -230,8 +222,7 @@ def build_sandbox_command(
             "--rlimit_nofile", "256",
             "--rlimit_nproc", str(int(max_procs)),
             "--rlimit_fsize", str(int(fsize_mb)),
-            # Docker containers cannot mount procfs; hide the host /proc with
-            # an empty tmpfs instead of leaving it visible in the jail.
+            # Hide host /proc with an empty tmpfs.
             "--disable_proc",
         ]
         if sdk_dir.is_dir():
@@ -288,8 +279,7 @@ def run_sandboxed(
         timeout_s=timeout_s, memory_mb=memory_mb, cpu_s=cpu_s,
         fsize_mb=fsize_mb, max_procs=max_procs, extra_env=extra_env,
     )
-    # Capture to a temp file instead of a pipe so unbounded output cannot
-    # deadlock or exhaust memory; only the tail is retained for logs.
+    # Capture to a temp file; keep only the tail.
     with tempfile.TemporaryFile() as out:
         try:
             proc = subprocess.Popen(

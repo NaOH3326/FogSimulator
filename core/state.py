@@ -9,6 +9,7 @@ small records, and never blocks writers on readers (latest-wins).
 
 from __future__ import annotations
 
+import math
 import mmap
 import os
 import struct
@@ -39,6 +40,7 @@ FB_CAPACITY = 2 * 1024 * 1024
 USER_CAPACITY = 512 * 1024
 CAM_MIN_DIM = 32
 CAM_ASPECT_TOL = 0.01
+CAM_MAX_FPS = 100
 
 # Header field offsets (all little-endian)
 H_MAGIC = 0
@@ -133,12 +135,14 @@ Q_REQ_W = 16
 Q_REQ_H = 18
 Q_REQ_MODE = 20
 Q_REQ_QUALITY = 21
+Q_REQ_FPS = 22
 Q_APP_VER = 24
 Q_APP_SEQ = 32
 Q_APP_W = 40
 Q_APP_H = 42
 Q_APP_MODE = 44
 Q_APP_QUALITY = 45
+Q_APP_FPS = 46
 
 # Frame metadata offsets (relative to meta off)
 E_EPOCH = 0
@@ -172,18 +176,18 @@ def _even_dim(v: int) -> int:
     return max(2, v - (v % 2))
 
 
-def default_cam_config(raw_w: int, raw_h: int) -> Tuple[int, int, int, int]:
-    """Default GET_FB config: color, q80, width capped at 640 keeping aspect."""
+def default_cam_config(raw_w: int, raw_h: int) -> Tuple[int, int, int, int, int]:
+    """Default GET_FB config: color, q80, source FPS, width capped at 640."""
     raw_w, raw_h = int(raw_w), int(raw_h)
     if raw_w <= 640:
-        return (_even_dim(raw_w), _even_dim(raw_h), MODE_COLOR, 80)
+        return (_even_dim(raw_w), _even_dim(raw_h), MODE_COLOR, 80, 0)
     w = 640
     h = _even_dim(int(round(raw_h * float(w) / float(raw_w))))
-    return (w, h, MODE_COLOR, 80)
+    return (w, h, MODE_COLOR, 80, 0)
 
 
 def validate_cam_config(raw_w: int, raw_h: int, width: int, height: int,
-                        mode: int, quality: int) -> Optional[str]:
+                        mode: int, quality: int, fps: int = 0) -> Optional[str]:
     """Return an error string when CAM_INIT parameters are not acceptable."""
     if not isinstance(width, int) or not isinstance(height, int):
         return "width and height must be integers"
@@ -197,6 +201,10 @@ def validate_cam_config(raw_w: int, raw_h: int, width: int, height: int,
         return "mode must be 0 (color) or 1 (grayscale)"
     if not isinstance(quality, int) or not (1 <= quality <= 100):
         return "quality must be in [1, 100]"
+    if not isinstance(fps, int) or isinstance(fps, bool):
+        return "fps must be an integer"
+    if fps < 0 or fps > CAM_MAX_FPS:
+        return f"fps must be 0 (source) or in [1, {CAM_MAX_FPS}]"
     src_ratio = float(raw_w) / float(raw_h)
     got_ratio = float(width) / float(height)
     if abs(got_ratio - src_ratio) > CAM_ASPECT_TOL * src_ratio:
@@ -361,11 +369,13 @@ class CamConfig:
     height: int = 0
     mode: int = MODE_COLOR
     quality: int = 80
+    fps: int = 0
     applied_seq: int = 0
     applied_width: int = 0
     applied_height: int = 0
     applied_mode: int = MODE_COLOR
     applied_quality: int = 80
+    applied_fps: int = 0
 
 
 @dataclass
@@ -404,6 +414,19 @@ class CamState:
     distance: float = 5.0
     azimuth: float = 0.7853981633974483
     elevation: float = 0.6108652381980153
+
+
+def initial_cam_state(world) -> CamState:
+    """Default free-camera pose framing the whole field."""
+    track = world.get("track", {})
+    W = float(track.get("width_m", 6.0))
+    H = float(track.get("height_m", 4.0))
+    hfov = math.radians(60.0)
+    vfov = 2 * math.atan(math.tan(hfov / 2) * DEFAULT_FREE_H / DEFAULT_FREE_W)
+    dist = max((W / 2) / math.tan(hfov / 2), (H / 2) / math.tan(vfov / 2)) * 1.15
+    return CamState(seq=0, target_x=W / 2.0, target_y=H / 2.0, target_z=0.0,
+                    distance=dist, azimuth=math.radians(45.0),
+                    elevation=math.radians(35.0))
 
 
 class _FrameSlot:
@@ -557,7 +580,6 @@ class StateBuffer:
                                layout.user_pixels_off, layout.raw_w, layout.raw_h, 1,
                                kind="jpeg", capacity=USER_CAPACITY)
 
-    # -- raw byte helpers -------------------------------------------------
     def _u64(self, off: int) -> int:
         return struct.unpack_from("<Q", self.mm, off)[0]
 
@@ -594,7 +616,6 @@ class StateBuffer:
     def _w_u8(self, off: int, v: int) -> None:
         self.mm[off] = int(v) & 0xFF
 
-    # -- creation / open --------------------------------------------------
     @classmethod
     def create(cls, path: str, raw_w: int = DEFAULT_RAW_W, raw_h: int = DEFAULT_RAW_H,
                proc_w: Optional[int] = None, proc_h: Optional[int] = None,
@@ -621,9 +642,9 @@ class StateBuffer:
         buf.free.invalidate(0)
         buf.fb.invalidate(0)
         buf.user.invalidate(0)
-        dn_w, dn_h, dn_mode, dn_q = default_cam_config(raw_w, raw_h)
-        buf.write_cam_config_request(dn_w, dn_h, dn_mode, dn_q)
-        buf.write_cam_config_applied(0, dn_w, dn_h, dn_mode, dn_q)
+        dn_w, dn_h, dn_mode, dn_q, dn_fps = default_cam_config(raw_w, raw_h)
+        buf.write_cam_config_request(dn_w, dn_h, dn_mode, dn_q, dn_fps)
+        buf.write_cam_config_applied(0, dn_w, dn_h, dn_mode, dn_q, dn_fps)
         buf.write_imu(0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
         return buf
 
@@ -684,7 +705,6 @@ class StateBuffer:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
-    # -- scalar control fields -------------------------------------------
     def reset_epoch(self) -> int:
         return self._u64(CONTROL_OFF + C_RESET_EPOCH)
 
@@ -750,7 +770,6 @@ class StateBuffer:
         self.write_input(0.0, 0.0, 0.0)
         return self.bump_reset_epoch()
 
-    # -- input slot (seqlock, portal is the only writer) ------------------
     def read_input(self, max_retries: int = 200) -> InputState:
         base = INPUT_OFF
         for _ in range(max_retries):
@@ -779,7 +798,6 @@ class StateBuffer:
         self._w_u64(base + I_SEQ, s + 2)
         return s + 2
 
-    # -- free camera desired state (seqlock, portal writer after init) ----
     def read_cam(self, max_retries: int = 200) -> CamState:
         base = CAM_OFF
         for _ in range(max_retries):
@@ -817,7 +835,6 @@ class StateBuffer:
         self._w_u64(base + K_SEQ, s + 2)
         return s + 2
 
-    # -- cam_init request/applied config (two independent seqlocks) --------
     def read_cam_config_request(self, max_retries: int = 200) -> CamConfig:
         base = CAMCFG_OFF
         for _ in range(max_retries):
@@ -831,6 +848,7 @@ class StateBuffer:
                 height=self._u16(base + Q_REQ_H),
                 mode=self._u8(base + Q_REQ_MODE),
                 quality=self._u8(base + Q_REQ_QUALITY),
+                fps=self._u16(base + Q_REQ_FPS),
             )
             v2 = self._u64(base + Q_REQ_VER)
             if v1 == v2 and not (v2 & 1):
@@ -839,7 +857,7 @@ class StateBuffer:
         raise StateBufferBusy("camera config kept changing while reading")
 
     def write_cam_config_request(self, width: int, height: int, mode: int,
-                                 quality: int) -> int:
+                                 quality: int, fps: int = 0) -> int:
         base = CAMCFG_OFF
         old_seq = self._u64(base + Q_REQ_SEQ)
         seq = old_seq + 1
@@ -852,10 +870,12 @@ class StateBuffer:
         self._w_u16(base + Q_REQ_H, height)
         self._w_u8(base + Q_REQ_MODE, mode)
         self._w_u8(base + Q_REQ_QUALITY, quality)
+        self._w_u16(base + Q_REQ_FPS, fps)
         self._w_u64(base + Q_REQ_VER, v + 2)
         return seq
 
-    def read_cam_config_applied(self, max_retries: int = 200) -> Tuple[int, int, int, int, int]:
+    def read_cam_config_applied(self, max_retries: int = 200
+                                ) -> Tuple[int, int, int, int, int, int]:
         base = CAMCFG_OFF
         for _ in range(max_retries):
             v1 = self._u64(base + Q_APP_VER)
@@ -868,6 +888,7 @@ class StateBuffer:
                 self._u16(base + Q_APP_H),
                 self._u8(base + Q_APP_MODE),
                 self._u8(base + Q_APP_QUALITY),
+                self._u16(base + Q_APP_FPS),
             )
             v2 = self._u64(base + Q_APP_VER)
             if v1 == v2 and not (v2 & 1):
@@ -876,7 +897,7 @@ class StateBuffer:
         raise StateBufferBusy("applied camera config kept changing while reading")
 
     def write_cam_config_applied(self, seq: int, width: int, height: int,
-                                 mode: int, quality: int) -> None:
+                                 mode: int, quality: int, fps: int = 0) -> None:
         base = CAMCFG_OFF
         v = self._u64(base + Q_APP_VER)
         if v & 1:
@@ -887,19 +908,20 @@ class StateBuffer:
         self._w_u16(base + Q_APP_H, height)
         self._w_u8(base + Q_APP_MODE, mode)
         self._w_u8(base + Q_APP_QUALITY, quality)
+        self._w_u16(base + Q_APP_FPS, fps)
         self._w_u64(base + Q_APP_VER, v + 2)
 
     def read_cam_config(self) -> CamConfig:
         req = self.read_cam_config_request()
-        aseq, aw, ah, amode, aq = self.read_cam_config_applied()
+        aseq, aw, ah, amode, aq, afps = self.read_cam_config_applied()
         req.applied_seq = aseq
         req.applied_width = aw
         req.applied_height = ah
         req.applied_mode = amode
         req.applied_quality = aq
+        req.applied_fps = afps
         return req
 
-    # -- IMU snapshot (seqlock) -------------------------------------------
     def read_imu(self, max_retries: int = 200) -> ImuSample:
         base = IMU_OFF
         for _ in range(max_retries):
@@ -941,11 +963,3 @@ class StateBuffer:
 
     def invalidate_imu(self, epoch: int) -> int:
         return self.write_imu(epoch, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
-
-
-# === END ===
-
-
-
-
-

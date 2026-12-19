@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .envutil import env_float, env_int
 from .sandbox import SandboxError, run_sandboxed
+from .textutil import clean_output, truncate_tail
 
 DEFAULT_COMPILE_TIMEOUT = 30.0
 DEFAULT_COMPILE_LOG_BYTES = 512 * 1024
@@ -29,10 +31,6 @@ LANGUAGE_ALIASES = {
     "cpp": "cpp", "c++": "cpp", "cxx": "cpp",
     "python": "python", "py": "python", "python3": "python",
 }
-ANSI_RE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-
-
 class BuildConfigError(ValueError):
     pass
 
@@ -87,41 +85,18 @@ class CompileResult:
 
 
 def compile_timeout() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_COMPILE_TIMEOUT", "") or DEFAULT_COMPILE_TIMEOUT)
-    except Exception:
-        return DEFAULT_COMPILE_TIMEOUT
+    value = env_float("FOGSIM_COMPILE_TIMEOUT", DEFAULT_COMPILE_TIMEOUT)
     return value if value > 0 else DEFAULT_COMPILE_TIMEOUT
 
 
 def compile_log_bytes() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_COMPILE_LOG_BYTES", "") or DEFAULT_COMPILE_LOG_BYTES)
-    except Exception:
-        return DEFAULT_COMPILE_LOG_BYTES
+    value = env_int("FOGSIM_COMPILE_LOG_BYTES", DEFAULT_COMPILE_LOG_BYTES)
     return value if value > 0 else DEFAULT_COMPILE_LOG_BYTES
-
-
-def _clean_text(text: str) -> str:
-    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    text = ANSI_RE.sub("", text)
-    return "".join(
-        ch for ch in text
-        if ch == "\n" or ch == "\t" or (ord(ch) >= 32 and ord(ch) != 127))
 
 
 def truncate_log(text: str, limit: Optional[int] = None) -> str:
     """Limit a log to its tail while keeping a clear truncation marker."""
-    limit = int(limit or compile_log_bytes())
-    data = text.encode("utf-8", "replace")
-    if len(data) <= limit:
-        return text
-    marker = f"[... truncated {len(data) - limit} bytes ...]\n".encode("utf-8")
-    if limit <= len(marker):
-        return data[-limit:].decode("utf-8", "replace")
-    tail_len = limit - len(marker)
-    tail = data[-tail_len:].decode("utf-8", "replace")
-    return marker.decode("utf-8") + tail
+    return truncate_tail(text, limit or compile_log_bytes())
 
 
 def _parse_command_list(value: Any, field_name: str) -> List[str]:
@@ -350,7 +325,7 @@ def compile_workspace(
                run_command: Optional[str] = None, error: Optional[str] = None,
                lines: Optional[List[str]] = None, backend_name: str = "none"
                ) -> CompileResult:
-        text = _clean_text("\n".join(lines or []) + "\n")
+        text = clean_output("\n".join(lines or []) + "\n")
         text = truncate_log(text)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(text, encoding="utf-8")

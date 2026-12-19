@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from worker.state import (
+from core.state import (
     StateBuffer, StateBufferError, FrameMeta, CamState,
     compute_layout, HEADER_SIZE, H_MAGIC, H_RAW_W,
 )
@@ -141,7 +141,7 @@ def test_python_buffer_roundtrip_reset_and_validation(shm_root):
         with pytest.raises(StateBufferError):
             b.raw.write(FrameMeta(width=17, height=12, valid=1), bytes(16 * 12 * 4))
         # ABI v2 JPEG slots: variable-length payload, per-frame dims/mode.
-        from worker.state import FMT_JPEG, MODE_GRAY, CamConfig
+        from core.state import FMT_JPEG, MODE_GRAY, CamConfig
         jpg = b"\xff\xd8" + b"x" * 100 + b"\xff\xd9"
         b.fb.write(FrameMeta(epoch=2, seq=9, capture_ns=77, width=12, height=8,
                              format=FMT_JPEG, valid=1, mode=MODE_GRAY,
@@ -158,15 +158,15 @@ def test_python_buffer_roundtrip_reset_and_validation(shm_root):
         assert b.user.read().pixels == jpg
         b.user.invalidate(3)
         assert b.user.read().meta.valid == 0 and b.user.read().meta.epoch == 3
-        seq1 = b.write_cam_config_request(64, 36, 1, 70)
+        seq1 = b.write_cam_config_request(64, 36, 1, 70, 25)
         assert seq1 == 2  # create initialized req_seq=1
         cfg = b.read_cam_config_request()
-        assert (cfg.width, cfg.height, cfg.mode, cfg.quality) == (64, 36, 1, 70)
-        b.write_cam_config_applied(seq1, 64, 36, 1, 70)
+        assert (cfg.width, cfg.height, cfg.mode, cfg.quality, cfg.fps) == (64, 36, 1, 70, 25)
+        b.write_cam_config_applied(seq1, 64, 36, 1, 70, 25)
         full = b.read_cam_config()
         assert full.req_seq == seq1 and full.applied_seq == seq1
         assert (full.applied_width, full.applied_height, full.applied_mode,
-                full.applied_quality) == (64, 36, 1, 70)
+                full.applied_quality, full.applied_fps) == (64, 36, 1, 70, 25)
         epoch = b.reset_epoch()
         b.write_input(5.0, 5.0, 5.0)
         new_epoch = b.request_reset()

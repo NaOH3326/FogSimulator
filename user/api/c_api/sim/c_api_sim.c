@@ -191,6 +191,17 @@ err_code_t c_api_fb_init(c_api_fb_param_t *param,
     runtime->sim_ctx = ctx;
     handle->object_param = param;
     handle->object_runtime = runtime;
+    if (param->width > 0 && param->height > 0) {
+        /* Apply the requested stream config at init (fps=0 follows the source
+           camera because the outer c_api struct carries no fps field). Config
+           errors are surfaced by c_api_get_fb to keep the documented API
+           contract: fb_init succeeds after connection, get_fb reports config
+           errors. */
+        (void)sim_api_cam_init((sim_api_ctx_t*)ctx,
+                               param->width, param->height,
+                               param->gray ? 1u : 0u, param->quality,
+                               0u, NULL);
+    }
     return ERR_OK;
 }
 

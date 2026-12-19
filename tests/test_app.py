@@ -36,12 +36,49 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert "/worlds/demo/background" in r.text
         assert "<details class=\"collapsible\" id=\"wg-panel\" >" in r.text
         assert 'id="wg-panel" open' not in r.text
+        assert "编辑" in r.text
+        edit_page = client.get("/worlds?edit=demo")
+        assert edit_page.status_code == 200
+        assert "/worlds/demo/edit" in edit_page.text
+        assert 'id="wg-edit-data"' in edit_page.text
+        assert "保存 World" in edit_page.text
+        assert "取消编辑" in edit_page.text and "/worlds?new=1" in edit_page.text
+        new_page = client.get("/worlds?new=1")
+        assert new_page.status_code == 200
+        assert "<details class=\"collapsible\" id=\"wg-panel\" open>" in new_page.text
+        assert 'id="wg-edit-data"' not in new_page.text
+        assert "取消编辑" not in new_page.text
+        meta = {"start": {"x": 0.5, "y": 2.0, "yaw_rad": 0.0},
+                "obstacles": [], "qr_codes": [],
+                "fog_polygons": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]}
+        r = client.post("/worlds/demo/edit", data={
+            "description": "edited", "width_m": "6", "height_m": "4",
+            "background": "stars", "world_meta": json.dumps(meta)})
+        assert r.status_code == 303
+        saved_world = json.loads(
+            (app.state.manager.worlds_dir / "demo" / "world.json").read_text())
+        assert saved_world["description"] == "edited"
+        assert saved_world["track"]["fog_polygons"] == meta["fog_polygons"]
         js = client.get("/static/worldgen.js")
         assert js.status_code == 200 and "onCanvasClick" in js.text
         r = client.get("/vehicles")
         assert r.status_code == 200 and "demo_car" in r.text
         assert 'id="vehicle-gen-panel"' in r.text
         assert 'id="vehicle-gen-panel" open' not in r.text
+        vedit = client.get("/vehicles?edit=demo_car")
+        assert vedit.status_code == 200 and "/vehicles/demo_car/edit" in vedit.text
+        assert "保存 Vehicle" in vedit.text
+        assert "取消编辑" in vedit.text and "/vehicles?new=1" in vedit.text
+        vnew = client.get("/vehicles?new=1")
+        assert vnew.status_code == 200
+        assert 'id="vehicle-gen-panel" open' in vnew.text
+        assert "取消编辑" not in vnew.text
+        r = client.post("/vehicles/demo_car/edit", data={
+            "name": "demo_car", "mass_kg": "0.7"})
+        assert r.status_code == 303
+        edited_vehicle = json.loads(
+            (app.state.manager.vehicles_dir / "demo_car.json").read_text())
+        assert edited_vehicle["vehicle"]["physics"]["mass_kg"] == 0.7
         assert client.get("/static/htmx.min.js").status_code == 200
 
         # Envconfig management + session form optional selection.
@@ -54,8 +91,10 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         assert 'name="camera.noise_gaussian_sigma"' in page.text
         assert 'name="imu.scale_error.5"' in page.text
         assert "foggy_demo" in page.text and "Ideal 重置" in page.text
+        assert "编辑" in page.text
         js = client.get("/static/envconfig.js")
         assert js.status_code == 200 and "collectConfig" in js.text
+        assert "editing" in js.text
         assert "aspect-ratio: 16 / 9" in css
         env_data = {
             "schema_version": 1, "id": "foggy", "seed": 7,
@@ -101,7 +140,7 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         r = client.post("/envconfigs/create", data={**build_data, "overwrite": "1"})
         assert r.status_code == 303
         r = client.post("/envconfigs/create",
-                        data={**build_data, "name": "badform", "fog.visibility_m": "0"})
+                        data={**build_data, "name": "badform", "fog.visibility_m": "-1"})
         assert r.status_code == 400
 
         mgr = app.state.manager
@@ -160,7 +199,7 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
         r = client.post(f"/sessions/{sid}/delete")
         assert r.status_code == 409
         # Finish the fake session, then delete its record + files.
-        mgr._update_status(sid, "failed", ("starting",), message="test done")
+        mgr.update_status(sid, "failed", ("starting",), message="test done")
         mgr._active_procs.pop(sid, None)
         sdir = mgr.session_dir(sid)
         assert sdir.exists()
@@ -188,7 +227,7 @@ def test_portal_smoke(data_dir, shm_root, monkeypatch):
             "world": "demo", "vehicle": "demo_car"})
         assert r.status_code == 303
         sid3 = r.headers["location"].removeprefix("/s/")
-        mgr._update_status(sid3, "failed", ("starting",), message="done")
+        mgr.update_status(sid3, "failed", ("starting",), message="done")
         mgr._active_procs[sid3] = mgr._active_procs.get(sid3)
         mgr._active_procs.pop(sid3, None)
         r = client.post("/sessions/clear-finished")

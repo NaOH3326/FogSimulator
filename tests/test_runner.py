@@ -18,7 +18,7 @@ from tests.util import (
     SpawnRecorder, insert_session, make_state_buffer, start_gateway_thread,
     wait_for,
 )
-from worker.state import StateBuffer
+from core.state import StateBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -181,7 +181,7 @@ def test_manager_auto_run_program_and_shell(manager, gateway, monkeypatch, sdk_d
     buf.close()
 
 
-def test_session_upload_compiles_then_manual_run_and_shell(
+def test_session_upload_then_compile_and_manual_run(
         data_dir, shm_root, monkeypatch, sdk_dir):
     monkeypatch.setenv("FOGSIM_PASSWORD", "pw")
     monkeypatch.setenv("FOGSIM_API_KEY", "secret-key")
@@ -197,15 +197,17 @@ def test_session_upload_compiles_then_manual_run_and_shell(
                         data={"world": "demo", "vehicle": "demo_car"})
         assert r.status_code == 303
         sid = r.headers["location"].removeprefix("/s/")
-        mgr._update_status(sid, "running", ("starting",))
+        mgr.update_status(sid, "running", ("starting",))
         r = client.post(
             f"/s/{sid}/upload",
             files={"file": ("app.py", b"print('manual-run-ok', flush=True)\n",
                             "text/plain")},
         )
         assert r.status_code == 303
-        # Upload only auto-compiles; the program must not start by itself.
+        assert not (mgr.session_dir(sid) / "build.json").exists()
         assert mgr.program_info(sid) is None
+        assert client.post(f"/s/{sid}/run").status_code == 409
+        assert client.post(f"/s/{sid}/compile").status_code == 303
         shell = client.get(f"/s/{sid}/shell")
         assert shell.status_code == 200
         assert "=== compile (ok) ===" in shell.text
@@ -227,12 +229,14 @@ def test_session_upload_compiles_then_manual_run_and_shell(
             f"/s/{sid}/shell", headers={"Authorization": "Bearer secret-key"})
         assert shell_key.status_code == 200 and "manual-run-ok" in shell_key.text
 
-        # Re-upload a broken C file: compile fails synchronously, simulation stays up.
         r = client.post(
             f"/s/{sid}/upload",
             files={"file": ("bad.c", b"int main(void) { bad }\n", "text/plain")},
         )
         assert r.status_code == 303
+        assert not (mgr.session_dir(sid) / "build.json").exists()
+        assert client.post(f"/s/{sid}/run").status_code == 409
+        assert client.post(f"/s/{sid}/compile").status_code == 303
         assert mgr.program_info(sid) is None
         assert mgr.get_by_sid(sid)["status"] == "running"
         shell2 = client.get(f"/s/{sid}/shell")
@@ -255,10 +259,11 @@ def test_stop_program_without_touching_simulation_and_rerun(
                         data={"world": "demo", "vehicle": "demo_car"})
         assert r.status_code == 303
         sid = r.headers["location"].removeprefix("/s/")
-        mgr._update_status(sid, "running", ("starting",))
+        mgr.update_status(sid, "running", ("starting",))
         src = b"import time\nprint('long-started', flush=True)\ntime.sleep(30)\n"
         assert client.post(f"/s/{sid}/upload",
                            files={"file": ("app.py", src, "text/plain")}).status_code == 303
+        assert client.post(f"/s/{sid}/compile").status_code == 303
         for _ in range(2):
             assert client.post(f"/s/{sid}/run").status_code == 303
             assert wait_for(

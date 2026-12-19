@@ -30,13 +30,10 @@
     counters: { barrel: 0, box: 0, pedestrian: 0, qr: 0 },
   };
 
-  function r3(v) { return Math.round(Number(v) * 1000) / 1000; }
-  function esc(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-  function setStatus(msg) { if (statusEl) statusEl.textContent = msg || ""; }
+  const FC = window.FogCanvas;
+  function r3(v) { return FC.r3(v); }
+  function esc(s) { return FC.esc(s); }
+  function setStatus(msg) { FC.setStatus(statusEl, msg); }
   function dims() {
     const w = parseFloat(widthInput && widthInput.value);
     const h = parseFloat(heightInput && heightInput.value);
@@ -54,36 +51,15 @@
     parts.push("现实比例 " + (state.width / state.height).toFixed(3));
     sizeHint.textContent = parts.join(" · ");
   }
-  function viewSize() {
-    const W = canvas.clientWidth || 800;
-    const H = state.imgW ? W * state.imgH / state.imgW : 500;
-    return { W, H };
-  }
+  function viewSize() { return FC.viewSize(canvas, state.imgW, state.imgH); }
   function w2c(x, y) {
     const { W, H } = viewSize();
-    return [x / state.width * W, (1 - y / state.height) * H];
+    return FC.w2c(x, y, state.width, state.height, W, H);
   }
   function c2w(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    const mx = (clientX - rect.left) / Math.max(1, rect.width);
-    const my = (clientY - rect.top) / Math.max(1, rect.height);
-    return {
-      x: r3(Math.max(0, Math.min(1, mx)) * state.width),
-      y: r3(Math.max(0, Math.min(1, 1 - my)) * state.height),
-    };
+    return FC.c2w(clientX, clientY, canvas, state.width, state.height);
   }
-  function resizeCanvas() {
-    if (!state.img) return;
-    const dpr = window.devicePixelRatio || 1;
-    const W = Math.max(200, (canvas.parentElement ? canvas.parentElement.clientWidth : 800) - 16);
-    const H = W * state.imgH / Math.max(1, state.imgW);
-    canvas.style.display = "block";
-    if (placeholder) placeholder.style.display = "none";
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw();
-  }
+  function resizeCanvas() { FC.resizeCanvas(canvas, ctx, placeholder, state.img, draw); }
   function setTool(tool) {
     state.tool = tool;
     if (toolbar) {
@@ -603,6 +579,37 @@
     });
   }
   window.addEventListener("resize", () => { if (state.img) resizeCanvas(); });
+
+  const editEl = document.getElementById("wg-edit-data");
+  let editWorld = null;
+  try { editWorld = JSON.parse(editEl && editEl.textContent || "null"); } catch (e) {}
+  if (editWorld && editWorld.track) {
+    state.width = Number(editWorld.track.width_m) || state.width;
+    state.height = Number(editWorld.track.height_m) || state.height;
+    if (widthInput) widthInput.value = state.width;
+    if (heightInput) heightInput.value = state.height;
+    state.start = editWorld.track.start || null;
+    state.obstacles = Array.isArray(editWorld.obstacles) ? editWorld.obstacles : [];
+    state.fog = Array.isArray(editWorld.track.fog_polygons) ? editWorld.track.fog_polygons : [];
+    state.qrs = Array.isArray(editWorld.qr_codes) ? editWorld.qr_codes : [];
+    const counts = { barrel: 0, box: 0, pedestrian: 0, qr: 0 };
+    state.obstacles.forEach((ob) => { if (ob && ob.type in counts) counts[ob.type] += 1; });
+    state.qrs.forEach(() => { counts.qr += 1; });
+    state.counters = counts;
+    const img = new Image();
+    img.onload = () => {
+      state.img = img;
+      state.imgW = img.naturalWidth;
+      state.imgH = img.naturalHeight;
+      updateSizeHint();
+      resizeCanvas();
+      renderPanel();
+      syncMeta();
+      setStatus("");
+    };
+    img.src = "/worlds/" + encodeURIComponent(editWorld.id) + "/track.png";
+  }
+
   updateSizeHint();
   renderPanel();
   syncMeta();

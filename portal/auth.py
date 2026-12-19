@@ -12,6 +12,8 @@ from typing import Dict, List
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 
+from .envutil import env_float, env_int
+
 
 def shared_password() -> str:
     pw = os.environ.get("FOGSIM_PASSWORD")
@@ -29,19 +31,11 @@ _LOGIN_LOCK = threading.Lock()
 
 
 def _login_limit() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_LOGIN_RATE_LIMIT", "") or 10)
-    except Exception:
-        return 10
-    return max(1, value)
+    return env_int("FOGSIM_LOGIN_RATE_LIMIT", 10, lo=1)
 
 
 def _login_window() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_LOGIN_RATE_WINDOW", "") or 300.0)
-    except Exception:
-        return 300.0
-    return max(1.0, value)
+    return env_float("FOGSIM_LOGIN_RATE_WINDOW", 300.0, lo=1.0)
 
 
 def login_allowed(identity: str) -> bool:

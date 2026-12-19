@@ -1,23 +1,12 @@
 # c_api
 
-面向用户程序的统一 C 接口，包含 5 个 init 和 5 个操作函数。
+用户程序统一 C 接口，包含 5 个 init 和 5 个操作函数。
 
-- `c_api.h`：精简错误码 `err_code_t`、5 个 init、5 个操作函数声明，以及后端句柄头选择。
-- `sim/c_api_handles.h`：模拟器后端的 param/runtime/handle 定义。
-- `sim/c_api_sim.c`：模拟器实现，内部调用 `sim_api`。
-- `car/c_api_handles.h`：实车类型名占位。
-- `car/c_api_car.c`：实车函数签名空实现。
+- `c_api.h`：错误码 `err_code_t` 与函数声明。
+- `sim/c_api_handles.h`、`sim/c_api_sim.c`：模拟器后端的类型与实现。
+- `car/c_api_handles.h`、`car/c_api_car.c`：实车类型占位与空实现。
 
-平台选择通过编译宏完成：
-
-```bash
-# 模拟器
--DC_API_BACKEND_SIM
-# 实车
--DC_API_BACKEND_CAR
-```
-
-接口清单：
+通过 `-DC_API_BACKEND_SIM` 或 `-DC_API_BACKEND_CAR` 选择后端。
 
 ```c
 c_api_motor_init / c_api_set_motorspeed

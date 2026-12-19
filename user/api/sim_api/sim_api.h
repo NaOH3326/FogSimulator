@@ -36,6 +36,7 @@ typedef struct {
     uint16_t height;
     uint8_t mode;
     uint8_t quality;
+    uint16_t fps;
 } sim_api_cam_config_t;
 
 enum {
@@ -69,7 +70,7 @@ int32_t sim_api_close(sim_api_ctx_t* ctx);
 int32_t sim_api_set_motorspeed(sim_api_ctx_t* ctx, float left_mps, float right_mps);
 int32_t sim_api_set_servo(sim_api_ctx_t* ctx, float servo_deg);
 int32_t sim_api_cam_init(sim_api_ctx_t* ctx, uint16_t width, uint16_t height,
-                         uint8_t mode, uint8_t quality,
+                         uint8_t mode, uint8_t quality, uint16_t fps,
                          sim_api_cam_config_t* out_cfg);
 int32_t sim_api_get_fb(sim_api_ctx_t* ctx, int32_t use_cam_cfg,
                        uint16_t width, uint16_t height, uint8_t mode, uint8_t quality,

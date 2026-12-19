@@ -9,6 +9,8 @@ services:
       - "${FOGSIM_API_HOST_PORT:-31000}:31000"   # External TCP API (MCU / Loongson)
     volumes:
       - ./data:/data       # worlds/vehicles editable; session dirs + DB under ./data
+    devices:
+      - "/dev/dri:/dev/dri"   # hardware OpenGL rendering (required by this project)
     environment:
       FOGSIM_PASSWORD: "team-password"
       FOGSIM_TCP_API: "1"
@@ -44,5 +46,3 @@ services:
     security_opt:
       - seccomp:unconfined
     stop_grace_period: 30s
-    # GPU hardware rendering lives in compose.gpu.yaml:
-    #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build

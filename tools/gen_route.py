@@ -1,32 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the full complex-element lap route for national2025.
+"""Generate national2025 route.json, route header and preview image.
 
-The road network contains two roundabouts (bottom-left R50 ring, bottom-right
-R60 ring), a bottom-middle crossing loop (teardrop island, two diagonal legs
-crossing at an X), a tall serpentine (E5) with the obstacle on its middle leg,
-plus the parking/charging branches.  A local centerline follower otherwise
-shortcuts at intersections, so this tool builds an ordered full-course route
-by A* pathfinding through the driveable mask (distance-transform weighted to
-stay centered) between explicit waypoints that force the loop detours.
-
-Roundabout rule: each roundabout ring is a full circle tangent to a diagonal
-straight.  The route must enter the ring at the straight-ring tangency, go
-all the way round the island (360 degrees) and leave at the same tangency, so
-the loop touches the straight and the route self-intersects there.  The
-bottom-middle loop has no bypass: it is driven by the lane centreline through
-its X crossing, which also makes the route self-intersect at the X.
-
-Outputs:
-  samples/worlds/national2025/route.json  (world coordinates, closed lap)
-  user/examples/c/national2025_route.h    (embedded C arrays for lap_demo.c)
-  /tmp/route_preview.png                  (debug overlay)
-
-Run from repo root:
-    python3 tools/gen_route.py --write
+Run from repo root: python3 tools/gen_route.py --write
 """
 from __future__ import annotations
 
-import heapq
 import json
 import math
 import sys
@@ -38,7 +16,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import gen_track as GT
-from worker.routegen import render_route_header
+from core import routegen as RG
+from core.routegen import render_route_header
 
 SCALE = 100  # route-planning grid px/m
 W_M, H_M = GT.W_M, GT.H_M
@@ -65,20 +44,13 @@ def _ring(center, radius, deg0, step_deg, count):
     return pts
 
 
-# Ordered waypoints (world metres) forcing a full lap:
-# bottom straight -> lower-left roundabout (full 360 clockwise ring at the
-# tangency, route self-touches the diagonal there) -> left snake & top straight
-# -> outer top-right -> tall serpentine (obstacle) -> lower-right roundabout
-# (full 360 counter-clockwise ring at the tangency, route self-touches) ->
-# bottom-middle crossing loop (lane centreline: entry leg -> ring -> exit leg,
-# legs cross at the X so the route self-intersects there) -> bottom straight.
+# Ordered waypoints forcing the full lap (360-degree rings, X crossing).
 WAYPOINTS = [
     (1.867, 0.236),                       # start/finish zebra heading west
     (1.45, 0.236), (0.90, 0.24), (0.40, 0.38), (0.27, 0.90),
     # bottom-left corner curve onto the NE diagonal (y = x + 0.7065)
     (0.62, 1.33), (1.00, 1.71),
-    # lower-left roundabout: clockwise full 360 ring around the island,
-    # entering and exiting at the straight-ring tangency BL_TAN.
+    # lower-left 360 ring (clockwise)
     *_ring(BL_C, BL_R, 135, -45, 8), BL_TAN,
     (1.55, 2.26), (1.99, 2.71),
     # left S snake + top-left R50-90 + top straight
@@ -93,23 +65,17 @@ WAYPOINTS = [
     (5.90, 3.13), (5.90, 3.73), (5.90, 4.33), (6.05, 4.85),
     (6.56, 5.00), (7.04, 4.83), (7.17, 4.32), (7.17, 3.72),
     (7.17, 3.12), (7.14, 2.53), (6.84, 2.09),
-    # lower-right roundabout: counter-clockwise full 360 ring around the
-    # island, entering and exiting at the straight-ring tangency BR_TAN.
+    # lower-right 360 ring (counter-clockwise)
     *_ring(BR_C, BR_R, 135, 45, 8), BR_TAN,
     (5.70, 0.95), (5.39, 0.63), (5.00, 0.29), (4.35, 0.47),
-    # bottom-middle crossing loop: natural lane centreline (no bypass):
-    # entry diagonal -> X -> ring (270 clockwise around the island) -> X ->
-    # exit diagonal; the two diagonals cross at BM_X, so the route
-    # self-intersects there.
+    # bottom-middle loop through the X crossing
     BM_X, *_ring(BM_C, BM_R, 225, -45, 7), BM_X,
     (3.67, 0.71), (3.24, 0.33),
     # bottom straight back to finish (approaching from east heading west)
     (2.69, 0.24), (2.09, 0.24), (1.867, 0.236),
 ]
 OBSTACLE_CENTER = (GT.OBSTACLE["x"], GT.OBSTACLE["y"])
-# Center the route in the free corridor between the box right edge (x=5.812)
-# and the road right edge (x=6.120).  Both sides then keep ~64 mm clearance
-# for the 180 mm wide car.
+# Center the route in the corridor between box and road edge.
 OBSTACLE_OFFSET_M = 0.050  # shift right of travel direction around obstacle
 OBSTACLE_SPAN_M = 0.60
 
@@ -123,180 +89,37 @@ def _road_mask_100():
 
 
 def _world_to_px(x, y):
-    px = int(round(x / W_M * (W_MASK - 1)))
-    py = int(round((1.0 - y / H_M) * (H_MASK - 1)))
-    return max(0, min(W_MASK - 1, px)), max(0, min(H_MASK - 1, py))
+    return RG._world_to_px(x, y, W_M, H_M, W_MASK, H_MASK)
 
 
 def _px_to_world(px, py):
-    x = px * W_M / (W_MASK - 1)
-    y = (1.0 - py / (H_MASK - 1)) * H_M
-    return x, y
+    return RG._px_to_world(px, py, W_M, H_M, W_MASK, H_MASK)
 
 
 def _snap_to_road(mask, dt, x, y, radius_m=0.22):
-    """Snap a waypoint to the best-centered road cell nearby."""
-    px, py = _world_to_px(x, y)
-    r = int(math.ceil(radius_m * SCALE))
-    best = None
-    for dy in range(-r, r + 1):
-        yy = py + dy
-        if yy < 0 or yy >= H_MASK:
-            continue
-        for dx in range(-r, r + 1):
-            xx = px + dx
-            if xx < 0 or xx >= W_MASK or not mask[yy, xx]:
-                continue
-            d_w = math.hypot(dx, dy) / SCALE
-            # Prefer nearby cells with high boundary clearance (lane centre).
-            score = d_w + 0.25 * max(0.0, 0.20 - dt[yy, xx] / SCALE)
-            if best is None or score < best[0]:
-                best = (score, xx, yy)
-    if best is None:
-        raise RuntimeError(f"no road near waypoint ({x:.3f}, {y:.3f})")
-    return best[1], best[2]
+    return RG._snap_to_road(mask, dt, x, y, SCALE, W_M, H_M, W_MASK, H_MASK,
+                            radius_m=radius_m)
 
 
 def _astar(mask, dt, start, goal):
-    """8-neighbour A* weighted toward the lane centre."""
-    sx, sy = start
-    gx, gy = goal
-    clear = 0.5 * LANE_W * SCALE
-    pen_floor = 0.0
-    pen_scale = 10.0
-
-    def cell_pen(px, py):
-        c = dt[py, px]
-        v = max(0.0, 1.0 - c / max(clear, 1.0))
-        return 1.0 + pen_scale * v * v + pen_floor
-
-    start_i = sy * W_MASK + sx
-    goal_i = gy * W_MASK + gx
-    open_h = [(0.0, start_i)]
-    came = {}
-    gscore = {start_i: 0.0}
-    closed = set()
-    steps = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
-             (1, 1, 1.41421356), (1, -1, 1.41421356),
-             (-1, 1, 1.41421356), (-1, -1, 1.41421356))
-    while open_h:
-        _, cur = heapq.heappop(open_h)
-        if cur in closed:
-            continue
-        if cur == goal_i:
-            break
-        closed.add(cur)
-        cy, cx = divmod(cur, W_MASK)
-        cg = gscore[cur]
-        pc = cell_pen(cx, cy)
-        for dx, dy, step in steps:
-            nx, ny = cx + dx, cy + dy
-            if nx < 0 or ny < 0 or nx >= W_MASK or ny >= H_MASK:
-                continue
-            if not mask[ny, nx]:
-                continue
-            ni = ny * W_MASK + nx
-            if ni in closed:
-                continue
-            ng = cg + step * 0.5 * (pc + cell_pen(nx, ny))
-            if ng < gscore.get(ni, 1e30):
-                gscore[ni] = ng
-                came[ni] = cur
-                h = math.hypot(gx - nx, gy - ny)
-                heapq.heappush(open_h, (ng + h, ni))
-    if goal_i not in came and goal_i != start_i:
-        raise RuntimeError(f"A* failed from {start} to {goal}")
-    path = [goal_i]
-    cur = goal_i
-    while cur != start_i:
-        cur = came[cur]
-        path.append(cur)
-    path.reverse()
-    return [divmod(i, W_MASK)[::-1] for i in path]  # (px, py)
+    return RG._astar(mask, dt, start, goal, SCALE, LANE_W)
 
 
 def _resample_closed(pts, step=0.02):
-    p = np.asarray(pts, dtype=np.float64)
-    closed = np.vstack([p, p[:1]])
-    seg = np.hypot(np.diff(closed[:, 0]), np.diff(closed[:, 1]))
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
-    total = float(cum[-1])
-    n = max(16, int(round(total / step)))
-    targets = np.linspace(0.0, total, n, endpoint=False)
-    out = np.empty((n, 2), dtype=np.float64)
-    for i, s in enumerate(targets):
-        k = int(np.searchsorted(cum, s, side="right") - 1)
-        k = max(0, min(k, len(p) - 1))
-        t = (s - cum[k]) / max(seg[k], 1e-12)
-        out[i] = closed[k] * (1.0 - t) + closed[k + 1] * t
-    return out, total
+    return RG._resample_closed(pts, step)
 
 
 def _smooth_closed(pts, rounds=2):
-    p = np.asarray(pts, dtype=np.float64)
-    w = np.array([1.0, 4.0, 6.0, 4.0, 1.0]) / 16.0
-    for _ in range(rounds):
-        acc = np.zeros_like(p)
-        for k, wk in enumerate(w):
-            acc += wk * np.roll(p, k - 2, axis=0)
-        p = acc
-    return p
+    return RG._smooth_closed(pts, rounds)
 
 
 def _curvature_array(route, h=0.18):
-    """Signed curvature of a uniformly sampled closed polyline."""
-    n = len(route)
-    seg = np.hypot(np.diff(route[:, 0]), np.diff(route[:, 1]))
-    step = float(seg.mean()) if n else 0.03
-    ip = max(1, int(round(h / max(step, 1e-6))))
-    p0 = np.roll(route, ip, axis=0)
-    p2 = np.roll(route, -ip, axis=0)
-    v1 = route - p0
-    v2 = p2 - route
-    cross = v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]
-    n1 = np.hypot(v1[:, 0], v1[:, 1])
-    n2 = np.hypot(v2[:, 0], v2[:, 1])
-    n0 = np.hypot(p2[:, 0] - p0[:, 0], p2[:, 1] - p0[:, 1])
-    den = n1 * n2 * n0
-    ks = np.zeros(n)
-    good = den > 1e-9
-    ks[good] = 2.0 * cross[good] / den[good]
-    return ks
+    return RG._curvature_array(route, h)
 
 
 def _min_curvature_smooth(route, dt, target=2.35, iters=800, min_clear=0.098):
-    """Locally round high-curvature kinks from the raw A* path.
-
-    Only points whose curvature exceeds `target` are relaxed; regular R50
-    corners keep their geometry and lap length.  A gentle distance-transform
-    guard prevents the relaxation from cutting into a road edge/island.
-    """
-    p = np.asarray(route, dtype=np.float64).copy()
-    for it in range(iters):
-        ks = _curvature_array(p, h=0.18)
-        over = np.abs(ks) - target
-        w = np.clip(over / 1.0, 0.0, 1.0)
-        if w.max() <= 0.0:
-            break
-        ws = np.maximum(w, 0.5 * (np.roll(w, 1) + np.roll(w, -1)))
-        lap = 0.5 * (np.roll(p, 1, axis=0) + np.roll(p, -1, axis=0)) - p
-        p = p + 0.35 * ws[:, None] * lap
-        if it % 20 == 0:
-            px = np.clip(np.rint(p[:, 0] / W_M * (W_MASK - 1)).astype(int),
-                         1, W_MASK - 2)
-            py = np.clip(np.rint((1.0 - p[:, 1] / H_M) * (H_MASK - 1)).astype(int),
-                         1, H_MASK - 2)
-            low = dt[py, px] / SCALE < min_clear
-            if np.any(low):
-                gx = dt[py, px + 1] - dt[py, px - 1]
-                gy = dt[py + 1, px] - dt[py - 1, px]
-                mag = np.hypot(gx, gy)
-                scale = np.where(low & (mag > 1e-9),
-                                 np.minimum(0.004, mag * 0.5) / np.maximum(mag, 1e-9),
-                                 0.0)
-                p[:, 0] += gx * scale
-                p[:, 1] -= gy * scale
-    return p
+    return RG._min_curvature_smooth(route, dt, SCALE, W_M, H_M, W_MASK, H_MASK,
+                                    target=target, iters=iters, min_clear=min_clear)
 
 
 def build_route():
@@ -311,9 +134,7 @@ def build_route():
         all_px.extend(seg)
     world = [_px_to_world(px, py) for px, py in all_px]
     dense, total0 = _resample_closed(world, step=0.02)
-    # Extra Gaussian smoothing removes A* grid kinks so curvature feedforward
-    # stays quiet at 50 Hz; four 5-tap passes at 20 mm are still local enough
-    # to preserve the R50 corners and obstacle corridor.
+    # Smooth A* grid kinks while preserving corners.
     dense = _smooth_closed(dense, rounds=4)
     route, total = _resample_closed(dense, step=0.03)
     # Rotate closed route so point 0 is the start/finish position.

@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 
 from portal.gateway import GatewayServer
 from portal.sessions import SessionManager, utc_now
-from worker.state import StateBuffer
+from core.state import StateBuffer
 
 
 class FakeProc:

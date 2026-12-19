@@ -27,6 +27,5 @@
       "mount": { "x_m": 0.085, "y_m": 0.0, "z_m": 0.20, "pitch_deg": -5.0 }
     },
     "imu": { "accel_noise_sigma": 0.02, "gyro_noise_sigma": 0.005, "bias": [0,0,0,0,0,0] }
-  },
-  "osd": { "enabled": false, "range_m": 1.5, "scan_angles": 60, "color_rgb": [255,0,0] }
+  }
 }

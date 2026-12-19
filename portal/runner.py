@@ -7,7 +7,6 @@ session's ``api.sock``. It never sees state.bin, /data or host environment.
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import signal
 import subprocess
@@ -18,61 +17,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
+from .envutil import env_float, env_int
 from .sandbox import (
     SandboxError, _kill_group, build_sandbox_command, resolve_backend,
 )
+from .textutil import clean_output
 
 DEFAULT_RUN_TIMEOUT = 120.0
 DEFAULT_RUN_LOG_BYTES = 1024 * 1024
 DEFAULT_RUN_MEMORY_MB = 8192
-ANSI_RE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 
 
 def run_timeout() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_RUN_TIMEOUT", "") or DEFAULT_RUN_TIMEOUT)
-    except Exception:
-        return DEFAULT_RUN_TIMEOUT
+    value = env_float("FOGSIM_RUN_TIMEOUT", DEFAULT_RUN_TIMEOUT)
     return value if value > 0 else DEFAULT_RUN_TIMEOUT
 
 
 def run_log_bytes() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_CONTROLLER_LOG_BYTES", "")
-                    or DEFAULT_RUN_LOG_BYTES)
-    except Exception:
-        return DEFAULT_RUN_LOG_BYTES
+    value = env_int("FOGSIM_CONTROLLER_LOG_BYTES", DEFAULT_RUN_LOG_BYTES)
     return value if value > 0 else DEFAULT_RUN_LOG_BYTES
 
 
 def run_memory_mb() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_RUN_MEMORY_MB", "")
-                    or DEFAULT_RUN_MEMORY_MB)
-    except Exception:
-        return DEFAULT_RUN_MEMORY_MB
-    return max(256, value)
-
-
-def clean_output(text: str) -> str:
-    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    text = ANSI_RE.sub("", text)
-    return "".join(
-        ch for ch in text
-        if ch == "\n" or ch == "\t" or (ord(ch) >= 32 and ord(ch) != 127))
-
-
-def truncate_output(text: str, limit: Optional[int] = None) -> str:
-    limit = int(limit or run_log_bytes())
-    data = text.encode("utf-8", "replace")
-    if len(data) <= limit:
-        return text
-    marker = f"[... truncated {len(data) - limit} bytes ...]\n".encode("utf-8")
-    if limit <= len(marker):
-        return data[-limit:].decode("utf-8", "replace")
-    return marker.decode("utf-8") + data[-(limit - len(marker)):].decode(
-        "utf-8", "replace")
+    return env_int("FOGSIM_RUN_MEMORY_MB", DEFAULT_RUN_MEMORY_MB, lo=256)
 
 
 @dataclass

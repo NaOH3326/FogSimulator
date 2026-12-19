@@ -13,7 +13,7 @@ from tests.util import (
 )
 from user.api import py_api
 from user.api.py_api import sim_backend
-from worker.state import FMT_JPEG, FrameMeta, StateBuffer
+from core.state import FMT_JPEG, FrameMeta, StateBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 

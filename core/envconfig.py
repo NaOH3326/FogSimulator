@@ -8,10 +8,8 @@ car_bridge scene emitter. All fields are optional; an absent envconfig (or
 from __future__ import annotations
 
 import copy
-import json
 import math
 import re
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -154,7 +152,7 @@ def validate_envconfig(data: Any, name: Optional[str] = None) -> List[str]:
     if "enabled" in fog and not isinstance(fog["enabled"], bool):
         errors.append("fog.enabled must be a boolean")
     if "visibility_m" in fog:
-        _check_num(errors, fog["visibility_m"], "fog.visibility_m", 0.01, 1000.0)
+        _check_num(errors, fog["visibility_m"], "fog.visibility_m", 0.0, 1000.0)
     if "color_rgb" in fog:
         _check_rgb(errors, fog["color_rgb"], "fog.color_rgb", 0, 255, integer=True)
     if "fog_type" in fog and fog["fog_type"] not in FOG_TYPES:
@@ -222,11 +220,3 @@ def resolve_envconfig(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 if k in out[sec]:
                     out[sec][k] = copy.deepcopy(v)
     return out
-
-
-def load_envconfig_file(path: Path) -> Dict[str, Any]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    errors = validate_envconfig(data)
-    if errors:
-        raise ValueError("; ".join(errors))
-    return resolve_envconfig(data)

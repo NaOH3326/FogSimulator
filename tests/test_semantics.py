@@ -6,7 +6,7 @@ import pytest
 
 from portal import buffers
 from worker.postproc import PostProcessor
-from worker.state import CamState, FrameMeta, StateBuffer, SIM_PAUSED
+from core.state import CamState, FrameMeta, StateBuffer, SIM_PAUSED
 
 
 def test_postproc_frames_and_epoch_validity(shm_root, sample_world, sample_vehicle):
@@ -50,7 +50,7 @@ def test_input_camera_and_reset_semantics(shm_root):
         buffers.apply_pause(buf, True)
         assert buf.desired_paused() == 1
         buf.set_sim_state(SIM_PAUSED)
-        from worker.state import FMT_JPEG, FMT_RGB888, MODE_COLOR
+        from core.state import FMT_JPEG, FMT_RGB888, MODE_COLOR
         buf.fb.write(FrameMeta(epoch=0, seq=1, width=8, height=6,
                                format=FMT_JPEG, valid=1, mode=0, quality=80),
                      b"\xff\xd8abc\xff\xd9")

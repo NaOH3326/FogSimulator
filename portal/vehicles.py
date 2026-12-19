@@ -8,16 +8,18 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.defaults import DEFAULT_PHYSICS, DEFAULT_VEHICLE_GEOM
+
 from .validation import (
-    ValidationError, check_finite, check_nonneg, check_positive, is_finite,
-    raise_if, valid_name,
+    NAME_HINT, ValidationError, check_finite, check_nonneg, check_positive,
+    is_finite, raise_if, valid_name,
 )
 
 MAX_CAM_BYTES = 4 * 1024 * 1024
-DEFAULT_BODY = [0.160, 0.120, 0.060]
-DEFAULT_GC = 0.020
-DEFAULT_WHEEL_WIDTH = 0.027
-DEFAULT_WHEEL_MASS = 0.03
+DEFAULT_BODY = DEFAULT_PHYSICS["body_size_m"]
+DEFAULT_GC = DEFAULT_PHYSICS["ground_clearance_m"]
+DEFAULT_WHEEL_WIDTH = DEFAULT_VEHICLE_GEOM["wheel_width_m"]
+DEFAULT_WHEEL_MASS = DEFAULT_VEHICLE_GEOM["wheel_mass_kg"]
 
 
 def validate_vehicle_data(vehicle: Any, name: Optional[str] = None) -> None:
@@ -171,21 +173,6 @@ def validate_vehicle_data(vehicle: Any, name: Optional[str] = None) -> None:
         for i in range(6):
             check_finite(errors, bias[i], f"sensors.imu.bias[{i}]")
 
-    osd = vehicle.get("osd", {})
-    if not isinstance(osd, dict):
-        errors.append("osd must be an object")
-        osd = {}
-    if "enabled" in osd and not isinstance(osd["enabled"], bool):
-        errors.append("osd.enabled must be a boolean")
-    if osd.get("enabled"):
-        check_positive(errors, osd.get("range_m"), "osd.range_m")
-        sa = osd.get("scan_angles")
-        if not (isinstance(sa, int) and not isinstance(sa, bool) and 1 <= sa <= 720):
-            errors.append("osd.scan_angles must be an integer in [1, 720]")
-        col = osd.get("color_rgb")
-        if not (isinstance(col, list) and len(col) == 3 and all(
-                isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255 for c in col)):
-            errors.append("osd.color_rgb must be 3 integers in [0, 255]")
     raise_if(errors)
 
 
@@ -204,7 +191,7 @@ def validate_vehicle_file(path: Path) -> Dict[str, Any]:
 def upload_vehicle(data_dir: Path, name: str, vehicle_bytes: bytes,
                    overwrite: bool = False) -> Path:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     if len(vehicle_bytes) > 10 * 1024 * 1024:
         raise ValidationError(["uploaded file exceeds 10MiB limit"])
     try:
@@ -232,7 +219,7 @@ def upload_vehicle(data_dir: Path, name: str, vehicle_bytes: bytes,
 
 def delete_vehicle(data_dir: Path, name: str) -> None:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     path = Path(data_dir) / f"{name}.json"
     if not path.is_file():
         raise ValidationError([f"vehicle '{name}' not found"])

@@ -14,7 +14,7 @@ from portal.app import create_app
 from tests.util import (
     insert_session, make_state_buffer, wait_for,
 )
-from worker.state import FMT_JPEG, FrameMeta, StateBuffer
+from core.state import FMT_JPEG, FrameMeta, StateBuffer
 
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None,

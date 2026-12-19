@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from .geom import CIRCLE_OBSTACLES
+
 MAX_ROUTE_WAYPOINTS = 128
 ROUTE_STEP_M = 0.03
 ROAD_MAX_GRAY = 232
@@ -76,7 +78,7 @@ def _exclude_obstacles(mask: np.ndarray, world: Dict[str, Any],
         except Exception:
             continue
         typ = ob.get("type")
-        if typ in ("barrel", "pedestrian"):
+        if typ in CIRCLE_OBSTACLES:
             try:
                 r = float(ob["diameter_m"]) / 2.0 + margin
             except Exception:

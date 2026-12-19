@@ -20,7 +20,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from worker.state import FMT_JPEG
+from core.state import FMT_JPEG
+
+from .envutil import env_float, env_int
 
 
 class RecordingError(RuntimeError):
@@ -28,35 +30,25 @@ class RecordingError(RuntimeError):
 
 
 VIEWS = (
-    ("free", "Free View"),
-    ("cam", "Camera View"),
-    ("algo", "下位机回传"),
+    # (label, display view, slot kind, StateBuffer slot attribute)
+    ("free", "Free View", "rgb", "free"),
+    ("cam", "Camera View", "rgb", "processed"),
+    ("algo", "下位机回传", "jpeg", "user"),
 )
+VIEW_ORDER = {label: idx for idx, (label, *_rest) in enumerate(VIEWS)}
 
 
 def recording_fps() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_RECORDING_FPS", "") or 15.0)
-    except Exception:
-        return 15.0
-    return max(1.0, min(60.0, value))
+    return env_float("FOGSIM_RECORDING_FPS", 15.0, lo=1.0, hi=60.0)
 
 
 def recording_max_duration() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_RECORDING_MAX_DURATION", "") or 120.0)
-    except Exception:
-        return 120.0
-    return max(1.0, value)
+    return env_float("FOGSIM_RECORDING_MAX_DURATION", 120.0, lo=1.0)
 
 
 def recording_max_bytes() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_RECORDING_MAX_BYTES", "")
-                    or (200 * 1024 * 1024))
-    except Exception:
-        return 200 * 1024 * 1024
-    return max(1024 * 1024, value)
+    return env_int("FOGSIM_RECORDING_MAX_BYTES", 200 * 1024 * 1024,
+                   lo=1024 * 1024)
 
 
 class RgbSlotSource:
@@ -376,9 +368,6 @@ class RecordingGroup:
         return self.info()
 
 
-VIEW_ORDER = {"free": 0, "cam": 1, "algo": 2}
-
-
 class RecordingManager:
     def __init__(self, sessions):
         self.sessions = sessions
@@ -399,15 +388,15 @@ class RecordingManager:
             active = self._active.get(sid)
             if active is not None and active.active:
                 return active.info()
-        buf = self.sessions._open_buffer(sid)
+        buf = self.sessions.open_buffer(sid)
         if buf is None:
             raise RecordingError("state buffer not ready")
         group = time.strftime("rec_%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
-        sources = [
-            RgbSlotSource(buf.free, "free", "Free View"),
-            RgbSlotSource(buf.processed, "cam", "Camera View"),
-            JpegSlotSource(buf.user, "algo", "下位机回传"),
-        ]
+        sources = []
+        for label, view, kind, attr in VIEWS:
+            slot = getattr(buf, attr)
+            cls = RgbSlotSource if kind == "rgb" else JpegSlotSource
+            sources.append(cls(slot, label, view))
         recs = [
             Recording(
                 self.sessions, sid, src, group=group,

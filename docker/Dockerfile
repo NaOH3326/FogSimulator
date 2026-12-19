@@ -42,10 +42,6 @@ RUN wget -q https://github.com/cyberbotics/webots/releases/download/R2025a/webot
 ENV WEBOTS_HOME=/usr/local/webots
 ENV PATH=$PATH:/usr/local/webots
 
-# Offline asset cache owned by the unprivileged runtime user (uid 1000).
-RUN mkdir -p /home/fogsim/.cache/Cyberbotics/Webots/assets
-COPY docker/webots-assets/ /home/fogsim/.cache/Cyberbotics/Webots/assets/
-
 # Locked Python dependencies
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt

@@ -6,7 +6,6 @@ Business code must use these helpers; P0 numeric calibration locks signs.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from typing import Sequence, Tuple
 
 PI = math.pi
@@ -57,72 +56,11 @@ def clamp_steering(wheel_rad: float, limit_rad: float) -> float:
     return max(-limit_rad, min(limit_rad, wheel_rad))
 
 
-@dataclass(frozen=True)
-class CameraIntrinsics:
-    width: int
-    height: int
-    hfov_rad: float
-
-    @property
-    def vfov_rad(self) -> float:
-        return 2 * math.atan(math.tan(self.hfov_rad * 0.5) * self.height / self.width)
-
-    @property
-    def focal_px(self) -> float:
-        return (self.width * 0.5) / math.tan(self.hfov_rad * 0.5)
-
-
 def camera_ground_point(car_x: float, car_y: float, car_yaw: float,
                         mount_x: float, mount_y: float) -> Tuple[float, float]:
     c, s = math.cos(car_yaw), math.sin(car_yaw)
     return (car_x + c * mount_x - s * mount_y,
             car_y + s * mount_x + c * mount_y)
-
-
-def project_camera_point(point_xyz: Tuple[float, float, float],
-                         car_pose: Tuple[float, float, float],
-                         mount: Tuple[float, float, float, float],
-                         intrinsics: CameraIntrinsics) -> Tuple[float, float]:
-    """Project a world point (2D world x,y + height z) to camera pixel (u,v).
-
-    `mount` is (x_m, y_m, z_m, pitch_deg) in contract frame; camera yaw equals
-    car yaw, pitch up positive. Returns (u, v) in pixels; caller checks bounds
-    and depth positivity via returned depth in `project_camera_point_ex`.
-    """
-    u, v, depth = project_camera_point_ex(point_xyz, car_pose, mount, intrinsics)
-    if depth <= 0:
-        return (float("nan"), float("nan"))
-    return (u, v)
-
-
-def project_camera_point_ex(point_xyz: Tuple[float, float, float],
-                            car_pose: Tuple[float, float, float],
-                            mount: Tuple[float, float, float, float],
-                            intrinsics: CameraIntrinsics) -> Tuple[float, float, float]:
-    car_x, car_y, yaw = car_pose
-    mx, my, mz, pitch_deg = mount
-    cx, cy = camera_ground_point(car_x, car_y, yaw, mx, my)
-    cz = mz
-    dx = point_xyz[0] - cx
-    dy = point_xyz[1] - cy
-    dz = point_xyz[2] - cz
-    c, s = math.cos(yaw), math.sin(yaw)
-    # Car-level components: forward (+x), left (+y), up (+z).
-    fwd = c * dx + s * dy
-    left = -s * dx + c * dy
-    up = dz
-    p = math.radians(pitch_deg)
-    cp, sp = math.cos(p), math.sin(p)
-    # Camera local: +X forward, +Y left, +Z up.
-    cam_x = fwd * cp + up * sp
-    cam_y = left
-    cam_z = -fwd * sp + up * cp
-    if cam_x <= 1e-9:
-        return (0.0, 0.0, cam_x)
-    f = intrinsics.focal_px
-    u = intrinsics.width * 0.5 - (cam_y / cam_x) * f
-    v = intrinsics.height * 0.5 - (cam_z / cam_x) * f
-    return (u, v, cam_x)
 
 
 def matrix_to_axis_angle(m) -> Tuple[float, float, float, float]:

@@ -7,14 +7,11 @@ import json
 import os
 import secrets
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .sessions import (
-    InvalidSessionState, SessionError, SessionLimitExceeded, SessionManager,
-    SessionNotFound, utc_now,
-)
-from .validation import ValidationError
+from .envutil import env_float, env_int
+from .sessions import SessionError, SessionManager
+from .timeutil import parse_iso, utc_now
 
 
 class JobLimitExceeded(SessionError):
@@ -26,11 +23,7 @@ class JobRateLimitExceeded(JobLimitExceeded):
 
 
 def submit_rate_limit() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_HEADLESS_RATE_LIMIT", "") or 60)
-    except Exception:
-        return 60
-    return max(1, value)
+    return env_int("FOGSIM_HEADLESS_RATE_LIMIT", 60, lo=1)
 
 
 class JobNotFound(SessionError):
@@ -38,35 +31,19 @@ class JobNotFound(SessionError):
 
 
 def max_active_jobs() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_MAX_HEADLESS_JOBS", "") or 2)
-    except Exception:
-        return 2
-    return max(1, value)
+    return env_int("FOGSIM_MAX_HEADLESS_JOBS", 2, lo=1)
 
 
 def job_ttl() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_JOB_TTL", "") or 3600.0)
-    except Exception:
-        return 3600.0
-    return max(1.0, value)
+    return env_float("FOGSIM_JOB_TTL", 3600.0, lo=1.0)
 
 
 def job_keep() -> int:
-    try:
-        value = int(os.environ.get("FOGSIM_JOB_KEEP", "") or 50)
-    except Exception:
-        return 50
-    return max(1, value)
+    return env_int("FOGSIM_JOB_KEEP", 50, lo=1)
 
 
 def job_cleanup_interval() -> float:
-    try:
-        value = float(os.environ.get("FOGSIM_JOB_CLEANUP_INTERVAL", "") or 60.0)
-    except Exception:
-        return 60.0
-    return max(1.0, value)
+    return env_float("FOGSIM_JOB_CLEANUP_INTERVAL", 60.0, lo=1.0)
 
 
 JOB_ACTIVE = ("preparing", "running", "queued")
@@ -77,19 +54,6 @@ JOB_PUBLIC_FIELDS = (
     "mode", "timeout_s", "created_at", "started_at", "finished_at",
     "exit_code", "timed_out", "error", "run_command", "duration_ms",
 )
-
-
-def _parse_iso(value: Optional[str]) -> float:
-    if not value:
-        return 0.0
-    try:
-        from datetime import datetime, timezone
-        dt = datetime.fromisoformat(value)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except Exception:
-        return 0.0
 
 
 class HeadlessJobManager:
@@ -114,7 +78,6 @@ class HeadlessJobManager:
 
     def load(self) -> None:
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
-        changed = False
         for path in sorted(self.jobs_dir.glob("*.json")):
             try:
                 job = json.loads(path.read_text(encoding="utf-8"))
@@ -128,11 +91,8 @@ class HeadlessJobManager:
                 job["phase"] = "finished"
                 job["error"] = "portal restarted"
                 job["finished_at"] = utc_now()
-                changed = True
                 self._persist(jid, job)
             self._jobs[jid] = job
-        if changed:
-            pass
 
     def _persist(self, jid: str, job: Dict[str, Any]) -> None:
         try:
@@ -213,7 +173,7 @@ class HeadlessJobManager:
         try:
             row = self.sessions.get_by_sid(sid)
             if row is not None and row["status"] == "preparing":
-                self.sessions._update_status(
+                self.sessions.update_status(
                     sid, "failed", ("preparing",), message="job setup failed",
                     stopped_at=utc_now())
             row = self.sessions.get_by_sid(sid)
@@ -261,7 +221,7 @@ class HeadlessJobManager:
             job["error"] = compile_result.get("error")
             job["finished_at"] = utc_now()
             try:
-                self.sessions._update_status(
+                self.sessions.update_status(
                     sid, "failed", ("preparing",),
                     message=f"compile {compile_result.get('status')}",
                     stopped_at=utc_now())
@@ -349,11 +309,11 @@ class HeadlessJobManager:
             if j.get("status") not in JOB_ACTIVE
         ]
         finished.sort(
-            key=lambda j: _parse_iso(j.get("finished_at") or j.get("created_at")),
+            key=lambda j: parse_iso(j.get("finished_at") or j.get("created_at")),
             reverse=True)
         removed = 0
         for idx, job in enumerate(finished):
-            ts = _parse_iso(job.get("finished_at") or job.get("created_at"))
+            ts = parse_iso(job.get("finished_at") or j.get("created_at"))
             if idx < keep and not (ts and now - ts > ttl):
                 continue
             jid = job.get("job_id")

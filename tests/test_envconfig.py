@@ -15,14 +15,14 @@ from portal.envconfigs import (
 )
 from portal.validation import ValidationError
 from worker import worldgen
-from worker.envconfig import (
-    ideal_envconfig, resolve_envconfig, validate_envconfig,
+from core.envconfig import (
+    IDEAL, ideal_envconfig, resolve_envconfig, validate_envconfig,
 )
 from worker.postproc import (
-    PostProcessor, apply_camera_env, apply_camera_fog, encode_camera_fb,
-    process_raw_frame,
+    PostProcessor, apply_camera_env, apply_camera_fog, bgra_to_rgb, camera_fogged,
+    encode_camera_fb, point_in_convex_polygon, process_raw_frame,
 )
-from worker.state import (
+from core.state import (
     FB_CAPACITY, FMT_JPEG, FMT_RGB888, MODE_GRAY, Frame, FrameMeta, StateBuffer,
 )
 
@@ -60,8 +60,11 @@ def test_envconfig_validation_and_resolution():
     bad = copy.deepcopy(data)
     bad["id"] = "other"
     assert any("equal envconfig name" in e for e in validate_envconfig(bad, name="foggy_demo"))
+    zero_vis = copy.deepcopy(data)
+    zero_vis["fog"]["visibility_m"] = 0
+    assert validate_envconfig(zero_vis) == []
     bad = copy.deepcopy(data)
-    bad["fog"]["visibility_m"] = 0
+    bad["fog"]["visibility_m"] = -1
     assert any("visibility_m" in e for e in validate_envconfig(bad))
     bad = copy.deepcopy(data)
     bad["fog"]["color_rgb"] = [1, 2, 300]
@@ -147,17 +150,33 @@ def test_camera_fog_affects_distance_not_freeview(sample_vehicle):
     off = resolve_envconfig({})
     off_out = apply_camera_fog(rgb, off, sample_vehicle)
     assert np.array_equal(off_out, rgb)
-    # Camera postproc applies fog to processed/FB, but worldgen has no Fog node.
+    zero = resolve_envconfig({
+        "fog": {"enabled": True, "visibility_m": 0,
+                "color_rgb": [220, 230, 240], "fog_type": "EXPONENTIAL2"}})
+    assert np.array_equal(apply_camera_fog(rgb, zero, sample_vehicle),
+                          np.full_like(rgb, [220, 230, 240]))
+    # Fog applies only inside world track.fog_polygons.
+    zone = {"track": {"fog_polygons": [[[-1, -1], [1, -1], [1, 1], [-1, 1]]]}}
     raw = Frame(FrameMeta(epoch=0, seq=1, width=16, height=12, valid=1),
                 bytes([20, 20, 20, 255]) * (16 * 12))
-    fogged = process_raw_frame(raw, None, sample_vehicle, envconfig=env)
+    fogged = process_raw_frame(raw, zone, sample_vehicle, envconfig=env)
     assert fogged is not None and int(fogged.mean()) > 20
+    clear = process_raw_frame(raw, {"track": {"fog_polygons": []}},
+                              sample_vehicle, envconfig=env)
+    assert clear is not None and int(clear.mean()) == 20
 
 
 def test_envconfig_builder_form_roundtrip(tmp_path):
     schema = builder_schema()
     assert [s["section"] for s in schema] == ["fog", "lighting", "camera", "imu"]
     assert any(f["kind"] == "num" for s in schema for f in s["fields"])
+    vis_field = next(f for s in schema for f in s["fields"] if f["key"] == "visibility_m")
+    assert vis_field["min"] == 0.0
+    # Builder metadata must cover exactly the envconfig schema fields.
+    for section in schema:
+        want = set(IDEAL[section["section"]])
+        got = {f["key"] for f in section["fields"]}
+        assert got == want, (section["section"], got ^ want)
     form = {
         "name": "my_fog", "description": "builder test", "seed": "42",
         "fog.enabled": "1", "fog.visibility_m": "3.5", "fog.fog_type": "LINEAR",
@@ -185,7 +204,9 @@ def test_envconfig_builder_form_roundtrip(tmp_path):
     saved = json.loads(dest.read_text())
     assert saved["fog"]["visibility_m"] == 3.5 and saved["id"] == "my_fog"
 
-    bad = dict(form, **{"fog.visibility_m": "0"})
+    zero_vis = envconfig_from_form(dict(form, **{"fog.visibility_m": "0"}))
+    assert zero_vis["fog"]["visibility_m"] == 0.0
+    bad = dict(form, **{"fog.visibility_m": "-1"})
     with pytest.raises(ValidationError):
         envconfig_from_form(bad)
     bad = dict(form, **{"fog.fog_type": "BOGUS"})
@@ -202,6 +223,43 @@ def test_envconfig_builder_form_roundtrip(tmp_path):
         create_envconfig_from_form(tmp_path, bad)
     with pytest.raises(ValidationError):
         create_envconfig_from_form(tmp_path, form)  # no overwrite
+
+
+def test_convex_polygon_and_fog_zones():
+    poly = [[3.0, 1.0], [5.0, 1.0], [5.0, 3.0], [3.0, 3.0]]
+    assert point_in_convex_polygon(poly, 4.0, 2.0)
+    assert point_in_convex_polygon(poly, 3.0, 1.0)
+    assert not point_in_convex_polygon(poly, 2.99, 2.0)
+    assert point_in_convex_polygon(list(reversed(poly)), 4.0, 2.0)
+    world = {"track": {"fog_polygons": [poly]}}
+    mount = (0.0, 0.0, 0.16, 0.0)
+    assert camera_fogged(world, (4.0, 2.0, 0.0), mount)
+    assert not camera_fogged(world, (1.0, 2.0, 0.0), mount)
+    mount2 = (0.6, 0.0, 0.16, 0.0)
+    assert camera_fogged(world, (2.5, 2.0, 0.0), mount2)
+
+    covering = [[-1, -1], [2, -1], [2, 2], [-1, 2]]
+    world2 = {"track": {"fog_polygons": [covering]}}
+    raw = Frame(FrameMeta(epoch=0, seq=1, capture_ns=5, width=64, height=48,
+                          valid=1, pose_x=0.0, pose_y=0.0, pose_yaw=0.0),
+                bytes([1, 2, 3, 255]) * (64 * 48))
+    env = resolve_envconfig({
+        "fog": {"enabled": True, "visibility_m": 0,
+                "color_rgb": [220, 230, 240], "fog_type": "EXPONENTIAL2"}})
+    out = process_raw_frame(raw, world2, None, envconfig=env)
+    expected = [220, 230, 240]
+    assert out[24, 32].tolist() == expected
+    assert out[10, 10].tolist() == expected
+    assert process_raw_frame(raw, world2, None)[24, 32].tolist() == [3, 2, 1]
+    # Outside every fog polygon the real camera image is untouched.
+    raw_out = Frame(FrameMeta(epoch=0, seq=2, capture_ns=6, width=64, height=48,
+                              valid=1, pose_x=4.0, pose_y=3.0, pose_yaw=0.0),
+                    bytes([1, 2, 3, 255]) * (64 * 48))
+    out2 = process_raw_frame(raw_out, world2, None, envconfig=env)
+    assert out2[24, 32].tolist() == [3, 2, 1]
+    assert out2[10, 10].tolist() == [3, 2, 1]
+    rgb = bgra_to_rgb(bytes([10, 20, 30, 255]) * 12, 4, 3)
+    assert rgb.shape == (3, 4, 3) and rgb[0, 0].tolist() == [30, 20, 10]
 
 
 def test_camera_env_disturbances_deterministic():
@@ -261,7 +319,7 @@ def test_postproc_cam_init_gray_quality_cap(
     assert decoded.shape == (36, 64)
     applied = buf.read_cam_config_applied()
     assert applied[0] == buf.read_cam_config_request().req_seq
-    assert applied[1:] == (64, 36, MODE_GRAY, 95)
+    assert applied[1:] == (64, 36, MODE_GRAY, 95, 0)
     assert pp.step_once(buf) is False
 
     # Switching CAM_INIT updates output config (color / smaller / q cap).
@@ -275,6 +333,32 @@ def test_postproc_cam_init_gray_quality_cap(
                             cv2.IMREAD_COLOR)
     assert decoded2.shape == (18, 32, 3)
     assert buf.processed.read().meta.seq == 1  # same raw frame reprocessed
+    buf.close()
+
+
+def test_postproc_cam_init_fps_sampling(shm_root, sample_world, sample_vehicle):
+    path = str(shm_root / "envcam_fps" / "state.bin")
+    buf = StateBuffer.create(path, 64, 36, free_w=8, free_h=6)
+    pix = bytes([10, 20, 30, 255]) * (64 * 36)
+    pp = PostProcessor(path, sample_world, sample_vehicle)
+    # 10 FPS output from a 50 FPS source: only every 100 ms sim time is emitted.
+    buf.write_cam_config_request(64, 36, 0, 80, 10)
+    for seq, capture_ns in ((1, 0), (2, 50_000_000), (3, 100_000_000),
+                            (4, 150_000_000), (5, 200_000_000)):
+        buf.raw.write(FrameMeta(epoch=0, seq=seq, capture_ns=capture_ns,
+                                width=64, height=36, valid=1), pix)
+        assert pp.step_once(buf) is True
+        fb = buf.fb.read()
+        expected_seq = {1: 1, 2: 1, 3: 3, 4: 3, 5: 5}[seq]
+        assert fb.meta.seq == expected_seq
+    applied = buf.read_cam_config_applied()
+    assert applied[1:] == (64, 36, 0, 80, 10)
+    # fps=0 follows the source: every frame updates FB.
+    buf.write_cam_config_request(64, 36, 0, 80, 0)
+    buf.raw.write(FrameMeta(epoch=0, seq=6, capture_ns=210_000_000,
+                            width=64, height=36, valid=1), pix)
+    assert pp.step_once(buf) is True
+    assert buf.fb.read().meta.seq == 6
     buf.close()
 
 

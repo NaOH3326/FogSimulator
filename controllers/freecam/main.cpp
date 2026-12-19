@@ -1,6 +1,4 @@
-// freecam: Supervisor controller for free camera + pause/resume/reset pose.
-// Zero network I/O. Sole writer of sim_state. Applies absolute camera desired
-// state from state.bin; follows desired_paused level; applies reset_epoch.
+// freecam: Supervisor controller for camera, pause/resume/reset and pedestrians.
 #include <webots/camera.h>
 #include <webots/robot.h>
 #include <webots/supervisor.h>
@@ -27,17 +25,6 @@ namespace {
 volatile std::sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }
 
-std::string scene_path_from_args(int argc, char** argv) {
-  if (argc > 1 && argv[1] && argv[1][0]) {
-    std::string dir(argv[1]);
-    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-    return dir + "/scene.txt";
-  }
-  const char* env = std::getenv("FOGSIM_SCENE");
-  if (env && env[0]) return std::string(env);
-  return "scene.txt";
-}
-
 using fogsim::frames::Vec3;
 Vec3 sub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 add(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -53,9 +40,7 @@ Vec3 normalized(const Vec3& a) {
   return mul(a, 1.0 / n);
 }
 
-// Webots Camera looks along its local +X axis; local +Y is image left and
-// local +Z is image up. Build an axis-angle rotation (x, y, z, angle) whose
-// columns are [forward, left, up] in the EUN (Y-up) world.
+// Webots camera: +X forward, +Y left, +Z up; build rotation from [fwd, left, up].
 std::array<double, 4> look_at_rotation(const Vec3& eye, const Vec3& target) {
   Vec3 f = normalized(sub(target, eye));
   Vec3 up{0.0, 1.0, 0.0};
@@ -164,7 +149,7 @@ int main(int argc, char** argv) {
 
   fogsim::SceneConfig scene;
   try {
-    scene = fogsim::parse_scene(scene_path_from_args(argc, argv));
+    scene = fogsim::parse_scene(fogsim::scene_path_from_args(argc, argv));
   } catch (const std::exception& e) {
     std::fprintf(stderr, "[freecam] scene parse error: %s\n", e.what());
     return 1;
@@ -208,12 +193,10 @@ int main(int argc, char** argv) {
   const int sample_steps = std::max(1, scene.freecam_sample_steps);
   wb_camera_enable(viewcam, sample_steps * dt_ms);
 
-  const std::string scene_path = scene_path_from_args(argc, argv);
+  const std::string scene_path = fogsim::scene_path_from_args(argc, argv);
   const std::string events_dir = scene_dir_of(scene_path);
 
-  // Resolve dynamic pedestrians (all are Physics bodies) and attach optional
-  // waypoint motion paths. Walking is kinematic; a collision releases the body
-  // so Webots physics can knock it away.
+  // Pedestrians: kinematic waypoint motion; collisions release the body.
   std::vector<Walker> walkers;
   auto add_walker = [&](const std::string& def_name, const std::string& id,
                         double radius) {
@@ -376,7 +359,6 @@ int main(int argc, char** argv) {
             vx = dx * inv * 0.4;
             vz = dz * inv * 0.4;
           }
-          // Upward pop + spin so the dynamic body tumbles away realistically.
           const double vel[6] = {vx, 0.55, vz, 0.9, 0.3, -0.6};
           wb_supervisor_node_set_velocity(wk.node, vel);
           log_collision(events_dir, wk.id, car_speed, p[0], -p[2]);
@@ -450,7 +432,7 @@ int main(int argc, char** argv) {
       wb_supervisor_simulation_set_mode(WB_SUPERVISOR_SIMULATION_MODE_PAUSE);
       buf.set_sim_state(fogsim::kSimPaused);
       in_pause = true;
-      // Pause poll loop: wb_robot_step(0) keeps Supervisor communication alive.
+      // wb_robot_step(0) keeps Supervisor communication alive while paused.
       while (!g_stop) {
         handle_epoch();
         apply_cam();

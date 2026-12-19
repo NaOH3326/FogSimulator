@@ -29,7 +29,7 @@
       <td><b>{{ e.name }}</b>{% if not e.valid %}<div class="error">{{ e.errors | join('; ') }}</div>{% endif %}</td>
       <td>{{ e.description }}</td>
       <td>
-        <button type="button" class="small ec-load" data-name="{{ e.name }}" {% if not e.valid %}disabled{% endif %}>载入</button>
+        <button type="button" class="small ec-load" data-name="{{ e.name }}" {% if not e.valid %}disabled{% endif %}>编辑</button>
         <form method="post" action="/envconfigs/{{ e.name }}/delete" class="inline"
               onsubmit="return confirm('删除 Envconfig {{ e.name }}?')">
           <button class="danger small">删除</button>
@@ -44,13 +44,13 @@
     <div class="details-body">
       <div class="section-head">
         <div class="ec-presets">
-          <label>载入
+          <label>编辑已有
             <select id="ec-preset">
               <option value=""></option>
               {% for e in envconfigs %}{% if e.valid %}<option value="{{ e.name }}">{{ e.name }}</option>{% endif %}{% endfor %}
             </select>
           </label>
-          <button type="button" id="ec-load-preset" class="small">载入</button>
+          <button type="button" id="ec-load-preset" class="small">编辑</button>
           <button type="button" id="ec-reset" class="small">Ideal 重置</button>
         </div>
       </div>

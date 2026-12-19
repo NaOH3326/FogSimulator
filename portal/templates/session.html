@@ -39,25 +39,22 @@
     </span>
   </div>
   <div id="status" hx-get="/s/{{ sid }}/status" hx-trigger="load, every 1s" hx-swap="innerHTML">loading...</div>
-  <details class="collapsible" id="code-panel">
-    <summary>代码上传与编译</summary>
+  <div class="actions" id="code-panel">
     <form method="post" action="/s/{{ sid }}/upload" enctype="multipart/form-data" class="inline">
       <input type="file" name="file" required>
-      <button>上传并覆盖 workspace</button>
-      <span class="hint">上传后自动编译但不自动运行；支持单个源码文件或 zip/tar（.tar.gz/.tgz/.tar.bz2/.tar.xz）</span>
+      <button>上传</button>
     </form>
     <form method="post" action="/s/{{ sid }}/compile" class="inline">
       <button>编译</button>
-      <span class="hint">上传后自动编译；编译成功后点击“运行程序”，编译/运行不会自动停止或 reset 仿真；输出见 <a href="/s/{{ sid }}/logs/compile.log">compile.log</a> 与 <a href="/s/{{ sid }}/shell">shell</a></span>
     </form>
-  </details>
+  </div>
   <div class="actions">
     <form method="post" action="/s/{{ sid }}/run" class="inline"><button>运行程序</button></form>
     <form method="post" action="/s/{{ sid }}/stop-program" class="inline"><button>停止程序</button></form>
     <form method="post" action="/s/{{ sid }}/pause" class="inline"><button>Pause</button></form>
     <form method="post" action="/s/{{ sid }}/resume" class="inline"><button>Resume</button></form>
     <form method="post" action="/s/{{ sid }}/reset" class="inline"><button>Reset</button></form>
-    <form method="post" action="/s/{{ sid }}/recordings/start" class="inline"><button title="同时录制 Free View、Camera View 和下位机回传，生成 3 个文件供选择下载">Start Recording (3 views)</button></form>
+    <form method="post" action="/s/{{ sid }}/recordings/start" class="inline"><button>Start Recording</button></form>
     <form method="post" action="/s/{{ sid }}/recordings/stop" class="inline"><button>Stop Recording</button></form>
     <form method="post" action="/s/{{ sid }}/stop" class="inline"><button class="danger">Stop</button></form>
   </div>
@@ -85,7 +82,6 @@
       <section class="view-card">
         <div class="view-head">
           <h2>Camera View</h2>
-          <span class="hint">车载相机</span>
         </div>
         <img src="/s/{{ sid }}/cam.mjpg" draggable="false" alt="camera view">
       </section>
@@ -94,7 +90,6 @@
       <section class="view-card shell-card" id="shell-panel">
         <div class="view-head">
           <h2>只读 Shell</h2>
-          <span class="hint">编译输出 · 程序 stdout/stderr · 服务端提示</span>
         </div>
         <pre id="shell-view" class="shell-view" data-sid="{{ sid }}">loading…</pre>
       </section>

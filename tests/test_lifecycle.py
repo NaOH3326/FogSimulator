@@ -16,7 +16,7 @@ from portal.validation import ValidationError
 from tests.util import (
     FakeProc, SpawnRecorder, insert_session, make_state_buffer,
 )
-from worker.state import FrameMeta, StateBuffer
+from core.state import FrameMeta, StateBuffer
 
 
 def _iso(ts):
@@ -259,7 +259,7 @@ def test_delete_session_and_envconfig_snapshot(manager):
     b.close()
     with pytest.raises(InvalidSessionState):
         manager.delete_session(sid)
-    manager._update_status(sid, "failed", ("starting",), message="x",
+    manager.update_status(sid, "failed", ("starting",), message="x",
                            stopped_at=utc_now())
     manager._active_procs.pop(sid, None)
     sdir = manager.session_dir(sid)

@@ -8,8 +8,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .validation import ValidationError, valid_name
-from worker.envconfig import IDEAL, ideal_envconfig, resolve_envconfig, validate_envconfig
+from .formutil import form_number_value, form_str
+from .validation import NAME_HINT, ValidationError, valid_name
+from core.envconfig import IDEAL, ideal_envconfig, resolve_envconfig, validate_envconfig
 
 MAX_ENVCONFIG_BYTES = 1024 * 1024
 
@@ -18,11 +19,11 @@ MAX_ENVCONFIG_BYTES = 1024 * 1024
 BUILDER_SECTIONS: List[Dict[str, Any]] = [
     {
         "section": "fog", "title": "雾 / Fog",
-        "desc": "仅作用于车载相机后处理（按地面深度近似）；Free View 保持清晰。",
+        "desc": "仅在 World 的 fog_polygons 内生效；visibility_m=0 输出整帧雾颜色。",
         "fields": [
             {"key": "enabled", "kind": "bool", "label": "启用雾"},
             {"key": "visibility_m", "kind": "num", "label": "能见度 visibility_m", "unit": "m",
-             "min": 0.1, "max": 100.0, "step": 0.1},
+             "min": 0.0, "max": 100.0, "step": 0.1},
             {"key": "fog_type", "kind": "select", "label": "雾模型 fog_type",
              "options": ["LINEAR", "EXPONENTIAL", "EXPONENTIAL2"]},
             {"key": "color_rgb", "kind": "vec", "label": "雾颜色 color_rgb", "n": 3,
@@ -123,31 +124,13 @@ def validate_envconfig_data(data: Any, name: Optional[str] = None) -> None:
         raise ValidationError(errors)
 
 
-def _form_str(form: Any, key: str, default: str = "") -> str:
-    v = form.get(key, default)
-    return default if v is None else str(v)
-
-
-def _parse_number(form: Any, path: str, default: Any, label: str, integer: bool) -> Any:
-    raw = form.get(path)
-    if raw is None or str(raw).strip() == "":
-        return default
-    try:
-        if integer:
-            return int(str(raw).strip())
-        return float(str(raw).strip())
-    except Exception:
-        kind = "integer" if integer else "number"
-        raise ValidationError([f"{label} ({path}) must be a {kind}"])
-
-
 def envconfig_from_form(form: Any) -> Dict[str, Any]:
     """Build and validate a resolved envconfig from /envconfigs form fields."""
-    name = _form_str(form, "name").strip()
+    name = form_str(form, "name").strip()
     data = ideal_envconfig()
     data["id"] = name
-    data["description"] = _form_str(form, "description").strip()
-    seed_raw = _form_str(form, "seed", "0").strip() or "0"
+    data["description"] = form_str(form, "description").strip()
+    seed_raw = form_str(form, "seed", "0").strip() or "0"
     try:
         seed = int(seed_raw)
     except Exception:
@@ -162,10 +145,10 @@ def envconfig_from_form(form: Any) -> Dict[str, Any]:
             default = IDEAL[sec][key]
             kind = field["kind"]
             if kind == "bool":
-                data[sec][key] = _form_str(form, path).strip().lower() in (
+                data[sec][key] = form_str(form, path).strip().lower() in (
                     "1", "true", "on", "yes")
             elif kind == "select":
-                val = _form_str(form, path, str(default)).strip()
+                val = form_str(form, path, str(default)).strip()
                 if val not in field["options"]:
                     raise ValidationError([f"{field['label']} must be one of {field['options']}"])
                 data[sec][key] = val
@@ -173,12 +156,12 @@ def envconfig_from_form(form: Any) -> Dict[str, Any]:
                 vals = []
                 for i in range(int(field["n"])):
                     comp_path = f"{path}.{i}"
-                    vals.append(_parse_number(
+                    vals.append(form_number_value(
                         form, comp_path, default[i], field["label"],
                         integer=bool(field.get("int"))))
                 data[sec][key] = vals
             else:
-                data[sec][key] = _parse_number(
+                data[sec][key] = form_number_value(
                     form, path, default, field["label"],
                     integer=(kind == "int"))
 
@@ -190,11 +173,11 @@ def envconfig_from_form(form: Any) -> Dict[str, Any]:
 
 def create_envconfig_from_form(data_dir: Path, form: Any) -> Path:
     """Parse the builder form, serialize resolved JSON and store atomically."""
-    name = _form_str(form, "name").strip()
+    name = form_str(form, "name").strip()
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     env = envconfig_from_form(form)
-    overwrite = _form_str(form, "overwrite").strip().lower() in ("1", "true", "on", "yes")
+    overwrite = form_str(form, "overwrite").strip().lower() in ("1", "true", "on", "yes")
     payload = json.dumps(env, ensure_ascii=False, indent=2).encode("utf-8")
     return upload_envconfig(data_dir, name, payload, overwrite=overwrite)
 
@@ -214,7 +197,7 @@ def validate_envconfig_file(path: Path) -> Dict[str, Any]:
 def upload_envconfig(data_dir: Path, name: str, content: bytes,
                      overwrite: bool = False) -> Path:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     if len(content) > MAX_ENVCONFIG_BYTES:
         raise ValidationError(["uploaded file exceeds 1MiB limit"])
     try:
@@ -242,7 +225,7 @@ def upload_envconfig(data_dir: Path, name: str, content: bytes,
 
 def delete_envconfig(data_dir: Path, name: str) -> None:
     if not valid_name(name):
-        raise ValidationError(["name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"])
+        raise ValidationError([NAME_HINT])
     path = Path(data_dir) / f"{name}.json"
     if not path.is_file():
         raise ValidationError([f"envconfig '{name}' not found"])

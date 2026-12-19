@@ -48,6 +48,7 @@ typedef struct sim_conn {
     uint16_t cam_height;
     uint8_t cam_mode;
     uint8_t cam_quality;
+    uint16_t cam_fps;
     pthread_mutex_t lock;
     struct sim_conn* next;
 } sim_conn_t;
@@ -498,18 +499,18 @@ int32_t sim_api_close(sim_api_ctx_t* ctx) {
 }
 
 static int32_t cam_init_locked(sim_conn_t* conn, uint16_t width, uint16_t height,
-                               uint8_t mode, uint8_t quality,
+                               uint8_t mode, uint8_t quality, uint16_t fps,
                                sim_api_cam_config_t* out_cfg) {
     if (!conn || conn->broken) return SIM_API_ERR_BROKEN;
     if (width == 0 || height == 0 || quality == 0) return SIM_API_ERR_INVALID_PARAM;
     if (mode != 0 && mode != 1) return SIM_API_ERR_INVALID_PARAM;
+    if (fps > 100) return SIM_API_ERR_INVALID_PARAM;
     uint8_t payload[8];
     wr_u16le(payload + 0, width);
     wr_u16le(payload + 2, height);
     payload[4] = mode;
     payload[5] = quality;
-    payload[6] = 0;
-    payload[7] = 0;
+    wr_u16le(payload + 6, fps);
     int32_t rc = send_frame(conn->fd, SIM_TYPE_CAM_INIT, payload, sizeof(payload));
     if (rc != SIM_API_OK) return rc;
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -528,17 +529,20 @@ static int32_t cam_init_locked(sim_conn_t* conn, uint16_t width, uint16_t height
             uint16_t oh = rd_u16le(resp + 2);
             uint8_t om = resp[4];
             uint8_t oq = resp[5];
+            uint16_t of = rd_u16le(resp + 6);
             free(resp);
             conn->cam_inited = 1;
             conn->cam_width = ow;
             conn->cam_height = oh;
             conn->cam_mode = om;
             conn->cam_quality = oq;
+            conn->cam_fps = of;
             if (out_cfg) {
                 out_cfg->width = ow;
                 out_cfg->height = oh;
                 out_cfg->mode = om;
                 out_cfg->quality = oq;
+                out_cfg->fps = of;
             }
             return SIM_API_OK;
         }
@@ -549,12 +553,12 @@ static int32_t cam_init_locked(sim_conn_t* conn, uint16_t width, uint16_t height
 }
 
 int32_t sim_api_cam_init(sim_api_ctx_t* ctx, uint16_t width, uint16_t height,
-                         uint8_t mode, uint8_t quality,
+                         uint8_t mode, uint8_t quality, uint16_t fps,
                          sim_api_cam_config_t* out_cfg) {
     if (!ctx || !ctx->conn) return SIM_API_ERR_NULL_PTR;
     sim_conn_t* conn = ctx->conn;
     pthread_mutex_lock(&conn->lock);
-    int32_t rc = cam_init_locked(conn, width, height, mode, quality, out_cfg);
+    int32_t rc = cam_init_locked(conn, width, height, mode, quality, fps, out_cfg);
     if (is_transport_error(rc)) conn->broken = 1;
     pthread_mutex_unlock(&conn->lock);
     return rc;
@@ -578,7 +582,8 @@ int32_t sim_api_get_fb(sim_api_ctx_t* ctx, int32_t use_cam_cfg,
         if (!conn->cam_inited || conn->cam_width != width ||
             conn->cam_height != height || conn->cam_mode != mode ||
             conn->cam_quality != quality) {
-            rc = cam_init_locked(conn, width, height, mode, quality, NULL);
+            uint16_t fps = conn->cam_inited ? conn->cam_fps : 0u;
+            rc = cam_init_locked(conn, width, height, mode, quality, fps, NULL);
             if (rc != SIM_API_OK) goto done;
         }
     }

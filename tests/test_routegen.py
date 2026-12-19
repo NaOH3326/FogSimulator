@@ -13,7 +13,7 @@ from portal.app import create_app
 from portal.generators import create_route_from_form
 from portal.validation import ValidationError
 from portal.worlds import list_worlds, load_world_route, validate_route_data
-from worker.routegen import (
+from core.routegen import (
     RouteError, parse_waypoints, plan_route, render_route_header,
     render_route_preview,
 )

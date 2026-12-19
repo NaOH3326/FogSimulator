@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Iterable, List, Optional
+from typing import Any, Iterable, List
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-TOKEN_RE = NAME_RE
+NAME_HINT = "name must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 
 
 class ValidationError(ValueError):
@@ -18,10 +18,6 @@ class ValidationError(ValueError):
 
 def is_finite(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
-
-
-def is_num(x: Any) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
 def valid_name(name: Any) -> bool:

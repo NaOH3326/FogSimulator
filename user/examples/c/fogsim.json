@@ -1,0 +1,7 @@
+{
+  "language": "c",
+  "build": [
+    "mkdir -p build && gcc -O2 -std=c99 -Wall -Wextra -DC_API_BACKEND_SIM -I\"$FOGSIM_INCLUDE_DIR\" -I. lap_demo.c -L\"$FOGSIM_LIB_DIR\" -lfogsim_c_api -lsim_api -Wl,-rpath,\"$FOGSIM_LIB_DIR\" -pthread -lm -o build/lap_demo"
+  ],
+  "run": "./build/lap_demo --speed 2.0 --timeout 45"
+}

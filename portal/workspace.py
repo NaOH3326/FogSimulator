@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from .envutil import env_int
 from .validation import ValidationError
 
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -40,24 +41,21 @@ class WorkspaceInfo:
         return {"files": self.files, "bytes": self.bytes, "kind": self.kind}
 
 
-def _env_int(name: str, default: int) -> int:
-    try:
-        value = int(os.environ.get(name, "") or default)
-    except Exception:
-        return default
+def _positive_env(name: str, default: int) -> int:
+    value = env_int(name, default)
     return value if value > 0 else default
 
 
 def max_upload_bytes() -> int:
-    return _env_int("FOGSIM_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)
+    return _positive_env("FOGSIM_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)
 
 
 def max_extracted_bytes() -> int:
-    return _env_int("FOGSIM_MAX_EXTRACTED_BYTES", DEFAULT_MAX_EXTRACTED_BYTES)
+    return _positive_env("FOGSIM_MAX_EXTRACTED_BYTES", DEFAULT_MAX_EXTRACTED_BYTES)
 
 
 def max_files() -> int:
-    return _env_int("FOGSIM_MAX_WORKSPACE_FILES", DEFAULT_MAX_FILES)
+    return _positive_env("FOGSIM_MAX_WORKSPACE_FILES", DEFAULT_MAX_FILES)
 
 
 def _lock_for(path: Path) -> threading.Lock:
